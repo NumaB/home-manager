@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { Outlet } from "@tanstack/react-router";
+import { Link, Outlet } from "@tanstack/react-router";
 import { AppHeader } from "./AppHeader";
 import { AppMenu } from "../navigation/AppMenu";
 import { BottomNavigation } from "../navigation/BottomNavigation";
@@ -32,6 +32,14 @@ export function AppLayout() {
           <MemberSessionSync />
           <Outlet />
         </main>
+        <footer className="mx-auto w-full max-w-[1040px] px-6 pb-5 text-center text-sm md:px-10">
+          <Link
+            to="/confidentialite"
+            className="cursor-pointer font-semibold text-primary underline underline-offset-4"
+          >
+            Politique de confidentialité
+          </Link>
+        </footer>
       </div>
       {menuOpen && (
         <div className="md:hidden">
