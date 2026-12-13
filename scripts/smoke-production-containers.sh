@@ -7,12 +7,13 @@ platform=${DOZ_PLATFORM:-linux/amd64}
 origin=http://localhost:3000
 public_key="pk_live_$(printf 'clerk.example.invalid$' | base64 | tr -d '\n=')"
 secret_key=sk_live_container_smoke_placeholder
-api_id= web_id= db_id= network=
+api_id= web_id= worker_id= failed_worker_id= db_id= network=
+revision=$(git rev-parse HEAD)
 tmp=$(mktemp -d)
 
 cleanup() {
   local status=$? id
-  for id in "$web_id" "$api_id" "$db_id"; do
+  for id in "$web_id" "$api_id" "$failed_worker_id" "$worker_id" "$db_id"; do
     if [[ -n "$id" ]]; then
       if [[ "$status" != 0 ]]; then docker logs "$id" >&2 || true; fi
       docker rm -fv "$id" >/dev/null || true
@@ -38,15 +39,38 @@ docker build --platform "$platform" -f apps/web/Dockerfile -t doz-manager-web:lo
   --build-arg VITE_CLERK_PUBLISHABLE_KEY="$public_key" \
   --build-arg VITE_API_BASE_URL=http://localhost:3001/api .
 docker build --platform "$platform" -f apps/api/Dockerfile -t doz-manager-api:local .
+docker build --platform "$platform" -f apps/api/Dockerfile --target migration-worker \
+  --build-arg RELEASE_SHA="$revision" -t doz-manager-migration-worker:local .
 
 network=$(docker network create "doz-manager-smoke-${tmp##*/}")
 db_id=$(docker run -d --network "$network" --network-alias postgres \
-  -p 127.0.0.1::5432 -e POSTGRES_DB=doz_smoke -e POSTGRES_USER=doz_smoke \
+  -e POSTGRES_DB=doz_smoke -e POSTGRES_USER=doz_smoke \
   -e POSTGRES_PASSWORD=local-smoke postgres:17.6-alpine)
 wait_for docker exec "$db_id" pg_isready -q -h 127.0.0.1 -U doz_smoke -d doz_smoke
-db_addr=$(docker port "$db_id" 5432/tcp)
-DATABASE_URL="postgresql://doz_smoke:local-smoke@$db_addr/doz_smoke?schema=public" \
-  pnpm --filter @home-manager/api db:migrate:deploy
+
+# Local only: HTTP bypasses the Scaleway IAM ingress, bound to loopback.
+worker_id=$(docker run -d --platform "$platform" --network "$network" -p 127.0.0.1::8080 \
+  -e DATABASE_URL='postgresql://doz_smoke:local-smoke@postgres:5432/doz_smoke?schema=public' \
+  doz-manager-migration-worker:local)
+worker="http://$(docker port "$worker_id" 8080/tcp)"
+wait_for curl --fail --silent --max-time 3 "$worker/health" -o "$tmp/worker-health"
+[[ $(<"$tmp/worker-health") == "{\"revision\":\"$revision\",\"outcome\":\"ready\"}" ]]
+curl --fail --silent --show-error --max-time 90 -X POST -H "X-Release-Sha: $revision" \
+  "$worker/migrate" -o "$tmp/migration"
+[[ $(<"$tmp/migration") == "{\"revision\":\"$revision\",\"outcome\":\"succeeded\"}" ]]
+expected=$(find apps/api/prisma/migrations -name migration.sql | awk 'END { print NR }')
+[[ $(docker exec "$db_id" psql -XAt -U doz_smoke -d doz_smoke \
+  -c 'SELECT count(*) FROM _prisma_migrations WHERE finished_at IS NOT NULL') == "$expected" ]]
+
+failed_worker_id=$(docker run -d --platform "$platform" --network "$network" -p 127.0.0.1::8080 \
+  -e DATABASE_URL='postgresql://doz_smoke:invalid-password@postgres:5432/doz_smoke?schema=public' \
+  doz-manager-migration-worker:local)
+failed_worker="http://$(docker port "$failed_worker_id" 8080/tcp)"
+wait_for curl --fail --silent --max-time 3 "$failed_worker/health" -o /dev/null
+[[ $(curl --silent --show-error --max-time 30 -X POST -H "X-Release-Sha: $revision" \
+  -o "$tmp/failed-migration" -w '%{http_code}' "$failed_worker/migrate") == 500 ]]
+[[ $(<"$tmp/failed-migration") == "{\"revision\":\"$revision\",\"outcome\":\"failed\"}" ]]
+printf 'OK : worker (%s migrations appliquées ; échec PostgreSQL signalé).\n' "$expected"
 
 api_id=$(docker run -d --platform "$platform" --network "$network" -p 127.0.0.1::8080 \
   -e DATABASE_URL='postgresql://doz_smoke:local-smoke@postgres:5432/doz_smoke?schema=public' \

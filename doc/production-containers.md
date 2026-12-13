@@ -1,17 +1,18 @@
 # Images de production — construction et vérification locale
 
-Les deux Dockerfiles utilisent Node.js 24 et le lockfile pnpm. Le web sert le rendu TanStack Start et ses assets depuis la sortie Nitro `node-server` ; l’API exécute `dist/main.js`. Les deux images tournent sans privilèges root, écoutent sur `0.0.0.0` et utilisent `PORT` (8080 par défaut dans les images). Aucune migration ne s’exécute au démarrage de l’API. Le worker de migration et le déploiement distant ne font pas partie de cette étape.
+Les deux Dockerfiles utilisent Node.js 24 et le lockfile pnpm. Le web sert le rendu TanStack Start et ses assets depuis la sortie Nitro `node-server` ; l’API exécute `dist/main.js`. Les deux images tournent sans privilèges root, écoutent sur `0.0.0.0` et utilisent `PORT` (8080 par défaut dans les images). Aucune migration ne s’exécute au démarrage de l’API. Le [worker de migration](production-migration-worker.md) est une image séparée, construite avec une cible du Dockerfile de l’API.
 
 ## Vérification reproductible en local
 
-Depuis la racine, avec Docker, Node.js 24, pnpm et les dépendances du projet installées :
+Depuis la racine du dépôt Git, avec Docker, Bash et curl :
 
 ```sh
 bash scripts/smoke-production-containers.sh
 ```
 
-Le script construit les deux images en `linux/amd64` (modifiable via `DOZ_PLATFORM`), utilise des valeurs Clerk fictives et démarre un PostgreSQL temporaire. Il applique les migrations depuis l’hôte, sans utiliser la base de développement persistante. Les ports du test sont publiés uniquement sur la boucle locale, avec attribution dynamique. Le script vérifie :
+Le script construit les trois images en `linux/amd64` (modifiable via `DOZ_PLATFORM`), utilise des valeurs Clerk fictives et démarre un PostgreSQL temporaire sans port publié. Le worker applique les migrations sur ce PostgreSQL, sans utiliser la base de développement persistante. Les ports HTTP du test sont publiés uniquement sur la boucle locale, avec attribution dynamique. Le script vérifie :
 
+- worker : révision attendue, application effective des migrations et erreur avec des identifiants PostgreSQL invalides ;
 - API : `200` sur `/api/health`, `401` sans jeton sur `/api/auth/me` et `404` sur `/api/docs` en production ;
 - web : rendu HTML de `/` et `/confidentialite`, chargement d’un fichier JavaScript et redirection de `/calendar` vers `/sign-in` sans session.
 
