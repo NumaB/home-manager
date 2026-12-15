@@ -71,7 +71,8 @@ export function containerSettings(role, config, env) {
       min_scale: 0,
       max_scale: 1,
       memory_limit_bytes: 134217728,
-      mvcpu_limit: 70,
+      // Match the minimum offered in the production Scaleway console.
+      mvcpu_limit: 100,
       timeout: worker ? "1080s" : "60s",
       ...(role !== "web" && { private_network_id: config.privateNetwork }),
       environment_variables:
