@@ -97,6 +97,7 @@ test("first delivery updates the private setup container without sending secrets
     ["GET", "GET", "PATCH", "GET"],
   );
   const payload = calls[2].body;
+  assert.equal(payload.mvcpu_limit, 100);
   assert.equal(payload.privacy, "private");
   assert.equal(payload.enable_private_endpoint, false);
   assert.equal(payload.private_network_id, privateNetwork);
