@@ -23,11 +23,11 @@ Le workflow n’autorise pas le bouton GitHub **Re-run jobs** et refuse un nouve
 - [ ] **Après autorisation de la livraison**, déclencher `mode: bootstrap` depuis `main`. Avant la publication des images de livraison, le workflow vérifie en lecture seule que les trois conteneurs existent, sont privés et utilisent l’image d’amorçage. Il remplace ensuite leurs images sans envoyer ni modifier les secrets. Le worker reste privé ; l’API et le web deviennent publics en HTTPS après la migration. Le timeout worker est de 18 minutes côté passerelle, contre 15 minutes pour Prisma et 16 minutes pour le POST côté appelant. En cas d’échec, inventorier les révisions, sans relancer automatiquement ni remettre l’image d’amorçage pour contourner les garde-fous.
 - [ ] En mode `bootstrap`, le workflow vérifie les URL Scaleway seulement. Une fois leurs cibles connues, configurer après accord les CNAME `app` et `api` dans OVHcloud et leurs domaines personnalisés/certificats dans Scaleway. Vérifier les deux domaines HTTPS, l’authentification et l’accès à la base selon la [checklist Clerk](clerk-deployment-checklist.md). Utiliser ensuite `mode: release` (défaut) : il exige les domaines personnalisés prêts et ne peut pas cibler les conteneurs d’amorçage.
 
-| Namespace                           | Nom du conteneur        | Private Network | Secrets à saisir dans Scaleway     |
-| ----------------------------------- | ----------------------- | --------------- | ---------------------------------- |
-| `doz-manager-production-migrations` | `doz-manager-migration` | Oui             | `DATABASE_URL`                     |
-| `doz-manager-production`            | `doz-manager-api`       | Oui             | `DATABASE_URL`, `CLERK_SECRET_KEY` |
-| `doz-manager-production`            | `doz-manager-web`       | Non             | `CLERK_SECRET_KEY`                 |
+| Namespace                           | Nom du conteneur         | Private Network | Secrets à saisir dans Scaleway     |
+| ----------------------------------- | ------------------------ | --------------- | ---------------------------------- |
+| `doz-manager-production-migrations` | `doz-manager-migrations` | Oui             | `DATABASE_URL`                     |
+| `doz-manager-production`            | `doz-manager-api`        | Oui             | `DATABASE_URL`, `CLERK_SECRET_KEY` |
+| `doz-manager-production`            | `doz-manager-web`        | Non             | `CLERK_SECRET_KEY`                 |
 
 `DATABASE_URL` doit utiliser l’endpoint PostgreSQL **privé**, la base `doz_manager` et un mot de passe encodé pour une URL ; `CLERK_SECRET_KEY` est la clé serveur de production (`sk_live_…`). Les valeurs restent dans Scaleway (et le gestionnaire de mots de passe de l’opérateur), pas dans GitHub Actions. Les clés GitHub restent uniquement celles nécessaires au registre, au déploiement et à l’invocation IAM. La visibilité des conteneurs, la conservation des secrets lors d’une mise à jour et le dimensionnement restent à confirmer sur Scaleway.
 

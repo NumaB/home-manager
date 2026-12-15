@@ -36,7 +36,7 @@ const namespace = {
 const ready = {
   id: containerId,
   namespace_id: workerNamespace,
-  name: "doz-manager-migration",
+  name: "doz-manager-migrations",
   status: "ready",
   image: env.RELEASE_IMAGE,
   privacy: "private",
@@ -117,6 +117,10 @@ test("target preflight checks the setup container using only reads", async () =>
   assert.deepEqual(
     calls.map(({ method }) => method),
     ["GET", "GET"],
+  );
+  assert.equal(
+    new URL(calls[1].url).searchParams.get("name"),
+    "doz-manager-migrations",
   );
 });
 

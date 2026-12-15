@@ -59,7 +59,7 @@ export function containerSettings(role, config, env) {
   );
   return {
     namespaceId,
-    name: `doz-manager-${role}`,
+    name: worker ? "doz-manager-migrations" : `doz-manager-${role}`,
     spec: {
       image,
       privacy: worker ? "private" : "public",
