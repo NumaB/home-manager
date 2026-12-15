@@ -30,14 +30,15 @@ Sources officielles pour la revue PostgreSQL et IAM, consultées le **15 décemb
 2. **Scaleway :** créer une application IAM dédiée (nom proposé : `doz-manager-terraform`) et une politique **Allow → Specific projects → `doz-manager-production`**. Reprendre les permissions listées plus haut. La [table Scaleway S3/IAM](https://www.scaleway.com/en/docs/object-storage/access-control/s3-iam-permissions-equivalence/) confirme `GetBucketAcl` dans `ObjectStorageBucketsRead`, `PutBucketAcl` et `CreateBucket` dans `ObjectStorageBucketsWrite`, et `DeleteBucket` dans `ObjectStorageBucketsDelete`. Cela confirme la couverture de ces opérations, pas l’exécution de bout en bout du fournisseur. Ne pas ajouter de droits d’organisation, d’accès aux objets ou d’administration IAM pour contourner une éventuelle erreur. Créer la clé pour l’application, pas pour le compte personnel ; choisir `doz-manager-production` comme projet préféré **pour Object Storage** (la création S3 n’inclut pas le projet dans la requête). Prévoir le renouvellement avant expiration de la clé.
 3. **Variables du seul workspace HCP :**
 
-   | Catégorie | Nom | Saisie |
-   | --- | --- | --- |
-   | Environment | `SCW_ACCESS_KEY`, `SCW_SECRET_KEY` | Clé de l’application ; marquer les deux **Sensitive** |
-   | Terraform | `project_id` | ID du projet Scaleway, pas du projet HCP |
-   | Terraform | `object_bucket_name` | Nom privé, globalement unique ; choisir un suffixe alphanumérique sans donnée personnelle, par exemple `doz-manager-production-<suffixe>` |
-   | Terraform | `db_initial_password` | Nouveau mot de passe généré, **Sensitive**, conservé aussi dans le gestionnaire de mots de passe de l’opérateur pour la configuration runtime ultérieure |
+   | Catégorie   | Nom                                | Saisie                                                                                                                                                   |
+   | ----------- | ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+   | Environment | `SCW_ACCESS_KEY`, `SCW_SECRET_KEY` | Clé de l’application ; marquer les deux **Sensitive**                                                                                                    |
+   | Terraform   | `project_id`                       | ID du projet Scaleway, pas du projet HCP                                                                                                                 |
+   | Terraform   | `object_bucket_name`               | Nom privé, globalement unique ; choisir un suffixe alphanumérique sans donnée personnelle, par exemple `doz-manager-production-<suffixe>`                |
+   | Terraform   | `db_initial_password`              | Nouveau mot de passe généré, **Sensitive**, conservé aussi dans le gestionnaire de mots de passe de l’opérateur pour la configuration runtime ultérieure |
 
    Pour les chaînes Terraform, laisser **HCL** décoché. Conserver `fr-par` et `PostgreSQL-17` par défaut. Ne rien copier dans Git, dans la conversation ou dans un jeu de variables partagé. Avant d’ajouter les secrets, vérifier les accès au workspace et ne pas autoriser des plans sur des branches non revues.
+
 4. **Après la future fusion :** workspace toujours verrouillé, contrôler **Runs** et le SHA ciblé. Écarter les runs obsolètes. Ne déverrouiller qu’avec l’autorisation du premier plan : le run VCS normal peut alors démarrer et attendre une confirmation d’application. Examiner les **9 créations attendues** : VPC, réseau privé, instance PostgreSQL, base applicative, bucket, ACL privée, registre privé et deux namespaces. Refuser toute suppression, tout conteneur et tout endpoint PostgreSQL public. La revue du plan, du budget et l’autorisation explicite de l’`apply` restent distinctes.
 
 **Coût et état :** la préparation ne provisionne aucune ressource facturable. Aucun commit, push, PR, réglage HCP, accès IAM ou run n’a été effectué pour ce lot. Le périmètre IAM comporte des droits de gestion : protéger la clé et ne pas laisser un run non revu accéder aux variables. Les valeurs sensibles ne doivent pas être divulguées, même lors d’une demande d’aide.
