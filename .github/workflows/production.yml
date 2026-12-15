@@ -1,0 +1,167 @@
+name: Production delivery
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Publish the inert setup image, deliver the first release, or deliver a normal release"
+        type: choice
+        options: [prepare, bootstrap, release]
+        default: release
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: production-delivery
+  cancel-in-progress: false
+
+jobs:
+  deliver:
+    if: github.ref == 'refs/heads/main' && github.run_attempt == 1 && github.repository == 'NumaB/home-manager'
+    runs-on: ubuntu-latest
+    timeout-minutes: 80
+    environment: production
+    env:
+      RELEASE_SHA: ${{ github.sha }}
+      SCW_PROJECT_ID: ${{ vars.SCW_PROJECT_ID }}
+      SCW_APP_NAMESPACE_ID: ${{ vars.SCW_APP_NAMESPACE_ID }}
+      SCW_WORKER_NAMESPACE_ID: ${{ vars.SCW_WORKER_NAMESPACE_ID }}
+      SCW_PRIVATE_NETWORK_ID: ${{ vars.SCW_PRIVATE_NETWORK_ID }}
+      BOOTSTRAP: ${{ inputs.mode == 'bootstrap' }}
+      DELIVERY_MODE: ${{ inputs.mode }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - name: Require successful CI for the exact main commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          bash scripts/assert-production-release.sh
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=$RELEASE_SHA&per_page=100" |
+            jq -e --arg sha "$RELEASE_SHA" '
+              [.workflow_runs[] | select(.head_sha == $sha and .event == "push" and .head_branch == "main")]
+              | max_by(.run_number) | .conclusion == "success"
+            ' >/dev/null
+          if [[ "$DELIVERY_MODE" != prepare ]]; then
+            node scripts/deploy-production-container.mjs preflight
+          fi
+      - name: Build inert setup image without credentials
+        if: inputs.mode == 'prepare'
+        run: |
+          image="rg.fr-par.scw.cloud/doz-manager-production/setup:$RELEASE_SHA-$GITHUB_RUN_ID"
+          docker build --platform linux/amd64 -f scripts/production-setup.Dockerfile -t "$image" .
+      - name: Publish inert setup image only
+        if: inputs.mode == 'prepare'
+        env:
+          REGISTRY_SECRET: ${{ secrets.SCW_REGISTRY_SECRET_KEY }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ -n "$REGISTRY_SECRET" ]]
+          image="rg.fr-par.scw.cloud/doz-manager-production/setup:$RELEASE_SHA-$GITHUB_RUN_ID"
+          bash scripts/assert-production-release.sh
+          export DOCKER_CONFIG
+          DOCKER_CONFIG=$(mktemp -d)
+          trap 'rm -rf "$DOCKER_CONFIG"' EXIT
+          printf '%s\n' "$REGISTRY_SECRET" | docker login rg.fr-par.scw.cloud --username nologin --password-stdin
+          unset REGISTRY_SECRET
+          docker push "$image"
+          printf 'Setup image: `%s`\n' "$image" >> "$GITHUB_STEP_SUMMARY"
+      - name: Check required environment secrets are configured
+        if: inputs.mode != 'prepare'
+        env:
+          REGISTRY_READY: ${{ secrets.SCW_REGISTRY_SECRET_KEY != '' }}
+          DEPLOY_READY: ${{ secrets.SCW_DEPLOY_SECRET_KEY != '' }}
+          MIGRATION_READY: ${{ secrets.MIGRATION_WORKER_IAM_TOKEN != '' }}
+        run: |
+          if [[ "$REGISTRY_READY/$DEPLOY_READY/$MIGRATION_READY" != true/true/true ]]; then
+            echo 'Missing required secrets in the production environment.' >&2
+            exit 1
+          fi
+      - name: Verify the three Scaleway targets before any cloud write
+        if: inputs.mode != 'prepare'
+        env:
+          SCW_DEPLOY_SECRET_KEY: ${{ secrets.SCW_DEPLOY_SECRET_KEY }}
+        run: node scripts/deploy-production-container.mjs preflight-targets
+      - name: Test deployment helpers and build images without credentials
+        if: inputs.mode != 'prepare'
+        env:
+          VITE_CLERK_PUBLISHABLE_KEY: ${{ vars.VITE_CLERK_PUBLISHABLE_KEY }}
+        run: |
+          set -euo pipefail
+          [[ "$VITE_CLERK_PUBLISHABLE_KEY" == pk_live_* ]]
+          node --test scripts/deploy-production-container.test.mjs scripts/invoke-migration-worker.test.mjs
+          tag="$RELEASE_SHA-$GITHUB_RUN_ID"
+          docker build --platform linux/amd64 -f apps/api/Dockerfile --target migration-worker --build-arg "RELEASE_SHA=$RELEASE_SHA" -t "doz-migration:$tag" .
+          docker build --platform linux/amd64 -f apps/api/Dockerfile --target runtime -t "doz-api:$tag" .
+          docker build --platform linux/amd64 -f apps/web/Dockerfile \
+            --build-arg VITE_CLERK_PUBLISHABLE_KEY --build-arg VITE_API_BASE_URL=https://api.doz-manager.fr/api \
+            -t "doz-web:$tag" .
+      - name: Recheck main before any cloud write
+        if: inputs.mode != 'prepare'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/assert-production-release.sh
+      - name: Publish immutable release tags and record registry digests
+        if: inputs.mode != 'prepare'
+        id: publish
+        env:
+          REGISTRY_SECRET: ${{ secrets.SCW_REGISTRY_SECRET_KEY }}
+        run: |
+          set -euo pipefail
+          [[ -n "$REGISTRY_SECRET" ]]
+          export DOCKER_CONFIG
+          DOCKER_CONFIG=$(mktemp -d)
+          trap 'rm -rf "$DOCKER_CONFIG"' EXIT
+          host=rg.fr-par.scw.cloud
+          tag="$RELEASE_SHA-$GITHUB_RUN_ID"
+          printf '%s\n' "$REGISTRY_SECRET" | docker login "$host" --username nologin --password-stdin
+          unset REGISTRY_SECRET
+          for role in migration api web; do
+            image="$host/doz-manager-production/$role:$tag"
+            docker tag "doz-$role:$tag" "$image"
+            digest=$(docker push "$image" | tee /dev/stderr | awk '/digest: sha256:/ { for (i=1; i<NF; i++) if ($i=="digest:") print $(i+1) }')
+            [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+            remote=$(docker buildx imagetools inspect "$image" | awk '/^Digest:/ { print $2 }')
+            [[ "$remote" == "$digest" ]]
+            printf '%s=%s\n' "$role" "$image" >> "$GITHUB_OUTPUT"
+            printf -- '- `%s` → `%s`\n' "$image" "$digest" >> "$GITHUB_STEP_SUMMARY"
+          done
+      - name: Deploy private worker and verify unauthorized calls are rejected
+        if: inputs.mode != 'prepare'
+        id: worker
+        env:
+          SCW_DEPLOY_SECRET_KEY: ${{ secrets.SCW_DEPLOY_SECRET_KEY }}
+          RELEASE_IMAGE: ${{ steps.publish.outputs.migration }}
+        run: node scripts/deploy-production-container.mjs migration
+      - name: Recheck main before migration
+        if: inputs.mode != 'prepare'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/assert-production-release.sh
+      - name: Run migration once and require explicit success
+        if: inputs.mode != 'prepare'
+        env:
+          MIGRATION_WORKER_ORIGIN: ${{ steps.worker.outputs.origin }}
+          MIGRATION_WORKER_IAM_TOKEN: ${{ secrets.MIGRATION_WORKER_IAM_TOKEN }}
+        run: node scripts/invoke-migration-worker.mjs
+      - name: Deploy and verify API
+        if: inputs.mode != 'prepare'
+        env:
+          SCW_DEPLOY_SECRET_KEY: ${{ secrets.SCW_DEPLOY_SECRET_KEY }}
+          RELEASE_IMAGE: ${{ steps.publish.outputs.api }}
+        run: node scripts/deploy-production-container.mjs api
+      - name: Deploy and verify web
+        if: inputs.mode != 'prepare'
+        env:
+          SCW_DEPLOY_SECRET_KEY: ${{ secrets.SCW_DEPLOY_SECRET_KEY }}
+          RELEASE_IMAGE: ${{ steps.publish.outputs.web }}
+        run: node scripts/deploy-production-container.mjs web
