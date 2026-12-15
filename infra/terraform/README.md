@@ -20,17 +20,17 @@ terraform -chdir=infra/terraform fmt -check -recursive
 terraform -chdir=infra/terraform validate
 ```
 
-Do not run `plan` until a separate review confirms account/project inputs, supported database engine and volume constraints, private endpoint behavior, secrets handling, and the exact resource changes. A plan must show `DB-DEV-S`, explicit `sbs_5k`, `private_network.enable_ipam = true`, and no public PostgreSQL endpoint or load balancer.
+Do not run `plan` until the account/project inputs, IAM, and secrets handling have been reviewed. A plan must show `DB-DEV-S`, `PostgreSQL-17`, `sbs_5k` at 10 GB, `private_network.enable_ipam = true`, and no public PostgreSQL endpoint or load balancer. A plan does not prove that the creation API will accept the request.
 
 ## Prepared choices and pending verification
 
-- Paris (`fr-par`); a single non-HA PostgreSQL candidate (`DB-DEV-S`), database volume explicitly set to `sbs_5k` / 5 GB, daily backups with 7-day retention.
-- PostgreSQL engine defaults to `PostgreSQL-17` to match the local major version; confirm that this engine is available for `DB-DEV-S` before a real plan.
+- Paris (`fr-par`); a single non-HA PostgreSQL instance (`DB-DEV-S`) with `sbs_5k` at 10 GB, daily backups and 7-day retention. The provider sends decimal GB in multiples of 5; 10 GB is the smallest explicit setting above the 5 GiB catalog minimum.
+- The engine defaults to `PostgreSQL-17` to match the local major version. The Scaleway console offered this engine with `DB-DEV-S` and Block Storage 5K at Paris on 15 December 2026; no instance was created. See the [deployment log](../../doc/production-deployment-log.md).
 - PostgreSQL has IPAM on the production Private Network. With the pinned provider v2.94.1, the resource omits the `load_balancer` block; the provider documentation says that a private-network-only endpoint does not create the default public load balancer. This must still be confirmed in the eventual real plan.
 - Terraform prepares the app/API namespace and a separate migration-worker namespace, but does not manage any `scaleway_container` resource. The future GitHub Actions deployment workflow owns creation and updates of the web, API, and migration-worker containers/revisions, avoiding competing Terraform ownership. Their accepted candidates remain `min_scale = 0` / `max_scale = 1`; the worker must be private and attached to the Private Network.
 - The registry namespace is private. The bucket has an explicit private ACL and no public bucket policy. Image retention (including the last validated web/API rollback pair) is not configured here and must be designed before provisioning.
 - Image references/digests and container runtime variables belong to the future GitHub Actions deployment workflow, not this Terraform state. The planned web/API DNS names, custom-domain certificates, Scaleway IAM permissions, worker invocation key, and HCP Terraform remote state are not configured here.
-- `DB-DEV-S` POP2/SLA coverage remains unconfirmed. This configuration does not claim an SLA.
+- `DB-DEV-S` uses shared CPU and is outside the scope of the [published PostgreSQL SLA](https://www.scaleway.com/en/cloud-database-solutions/sla/) for dedicated-CPU nodes (checked on 15 December 2026).
 
 Provider schema references consulted 13 December 2026 for pinned provider v2.94.1: [RDB instance](https://registry.terraform.io/providers/scaleway/scaleway/2.94.1/docs/resources/rdb_instance), [VPC](https://registry.terraform.io/providers/scaleway/scaleway/2.94.1/docs/resources/vpc), [Private Network](https://registry.terraform.io/providers/scaleway/scaleway/2.94.1/docs/resources/vpc_private_network), [Container](https://registry.terraform.io/providers/scaleway/scaleway/2.94.1/docs/resources/container), [Container namespace](https://registry.terraform.io/providers/scaleway/scaleway/2.94.1/docs/resources/container_namespace), [registry namespace](https://registry.terraform.io/providers/scaleway/scaleway/2.94.1/docs/resources/registry_namespace), [Object Storage bucket](https://registry.terraform.io/providers/scaleway/scaleway/2.94.1/docs/resources/object_bucket), and [bucket ACL](https://registry.terraform.io/providers/scaleway/scaleway/2.94.1/docs/resources/object_bucket_acl).
 

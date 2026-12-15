@@ -19,8 +19,9 @@ resource "scaleway_rdb_instance" "production" {
   backup_schedule_frequency = 24
   backup_schedule_retention = 7
 
-  volume_type       = "sbs_5k"
-  volume_size_in_gb = 5
+  volume_type = "sbs_5k"
+  # The provider sends decimal GB in multiples of 5; the catalog minimum is 5 GiB.
+  volume_size_in_gb = 10
 
   user_name           = "doz_manager"
   password_wo         = var.db_initial_password
