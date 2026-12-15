@@ -87,27 +87,6 @@ export function containerSettings(role, config, env) {
   };
 }
 
-function bootstrapSecrets(role, env) {
-  const secret = {};
-  if (role !== "web") {
-    const value = env.BOOTSTRAP_DATABASE_URL;
-    requireValue(
-      /^postgres(?:ql)?:\/\//.test(value ?? ""),
-      "Missing bootstrap PostgreSQL URL.",
-    );
-    secret.DATABASE_URL = value;
-  }
-  if (role !== "migration") {
-    const value = env.BOOTSTRAP_CLERK_SECRET_KEY;
-    requireValue(
-      value?.startsWith("sk_live_"),
-      "Missing bootstrap Clerk production secret.",
-    );
-    secret.CLERK_SECRET_KEY = value;
-  }
-  return secret;
-}
-
 export function defaultOrigin(endpoint) {
   let url;
   try {
@@ -156,6 +135,7 @@ export async function deployContainer(
   env,
   request = fetch,
   wait = sleep,
+  verifyOnly = false,
 ) {
   requireValue(
     env.SCW_DEPLOY_SECRET_KEY,
@@ -208,35 +188,49 @@ export async function deployContainer(
   );
   requireValue(candidates.length <= 1, `${role}: ambiguous container.`);
   const existing = candidates[0];
-  if (existing) {
+  requireValue(
+    existing,
+    `${role}: create the container and its runtime secrets in Scaleway before delivering.`,
+  );
+  requireValue(
+    uuid.test(existing.id) && existing.status === "ready",
+    `${role}: existing container is not ready; investigate before retrying.`,
+  );
+  const setupImage = new RegExp(
+    `^${images.replaceAll(".", "\\.")}/setup:[a-f0-9]{40}-\\d+$`,
+  ).test(existing.image ?? "");
+  requireValue(
+    config.bootstrap ? setupImage : !setupImage,
+    `${role}: bootstrap requires the inert setup image; normal delivery requires a previously deployed release.`,
+  );
+  requireValue(
+    existing.privacy === (config.bootstrap ? "private" : spec.privacy),
+    `${role}: existing container has unexpected visibility; investigate before deploying.`,
+  );
+  requireValue(
+    !existing.image?.startsWith(`${images}/${role}:${env.RELEASE_SHA}-`),
+    `${role}: this commit is already configured; investigate before retrying.`,
+  );
+  if (!config.bootstrap && role !== "migration") {
+    const query = new URLSearchParams({
+      project_id: config.projectId,
+      container_id: existing.id,
+    });
+    const domains = await api(`/domains?${query}`);
     requireValue(
-      uuid.test(existing.id) && existing.status === "ready",
-      `${role}: existing container is not ready; investigate before retrying.`,
-    );
-    requireValue(
-      existing.privacy === spec.privacy,
-      `${role}: existing container has unexpected visibility; investigate before deploying.`,
-    );
-    requireValue(
-      !existing.image?.startsWith(`${images}/${role}:${env.RELEASE_SHA}-`),
-      `${role}: this commit is already configured; investigate before retrying.`,
-    );
-  } else {
-    requireValue(
-      config.bootstrap,
-      `${role}: container missing; only the first delivery may create it.`,
+      domains.domains?.some(
+        (domain) =>
+          domain.container_id === existing.id &&
+          domain.hostname === publicHosts[role] &&
+          domain.status === "ready",
+      ),
+      `${role}: expected custom hostname is not ready on this container.`,
     );
   }
-  const changed = existing
-    ? await api(`/containers/${existing.id}`, "PATCH", spec)
-    : await api("/containers", "POST", {
-        ...spec,
-        namespace_id: namespaceId,
-        name,
-        secret_environment_variables: bootstrapSecrets(role, env),
-      });
+  if (verifyOnly) return existing;
+  const changed = await api(`/containers/${existing.id}`, "PATCH", spec);
   requireValue(
-    uuid.test(changed.id) && (!existing || changed.id === existing.id),
+    changed.id === existing.id,
     `${role}: invalid container ID after write.`,
   );
   for (let attempt = 0; attempt < 80; attempt++) {
@@ -261,22 +255,6 @@ export async function deployContainer(
             (spec.private_network_id ?? null),
         `${role}: unexpected network or privacy settings.`,
       );
-      if (role !== "migration" && !config.bootstrap) {
-        const query = new URLSearchParams({
-          project_id: config.projectId,
-          container_id: current.id,
-        });
-        const domains = await api(`/domains?${query}`);
-        requireValue(
-          domains.domains?.some(
-            (domain) =>
-              domain.container_id === current.id &&
-              domain.hostname === publicHosts[role] &&
-              domain.status === "ready",
-          ),
-          `${role}: expected custom hostname is not ready on this container.`,
-        );
-      }
       return current;
     }
     await wait(5000);
@@ -314,7 +292,23 @@ if (import.meta.main) {
   const role = process.argv[2];
   try {
     const config = productionConfig(process.env);
-    if (role !== "preflight") {
+    if (role === "preflight-targets") {
+      const env = process.env;
+      for (const target of ["migration", "api", "web"]) {
+        await deployContainer(
+          target,
+          config,
+          {
+            ...env,
+            RELEASE_IMAGE: `${images}/${target}:${env.RELEASE_SHA}-${env.GITHUB_RUN_ID}`,
+          },
+          fetch,
+          sleep,
+          true,
+        );
+      }
+      console.info("Scaleway targets verified without writes.");
+    } else if (role !== "preflight") {
       const container = await deployContainer(role, config, process.env);
       if (role === "migration") {
         const origin = await verifyWorkerIngress(

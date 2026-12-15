@@ -22,7 +22,6 @@ const env = {
   SCW_WORKER_NAMESPACE_ID: workerNamespace,
   SCW_PRIVATE_NETWORK_ID: privateNetwork,
   SCW_DEPLOY_SECRET_KEY: "test-deploy-key",
-  BOOTSTRAP_DATABASE_URL: "postgresql://placeholder/db",
   RELEASE_SHA: sha,
   GITHUB_RUN_ID: "5",
   RELEASE_IMAGE: `rg.fr-par.scw.cloud/doz-manager-production/migration:${sha}-5`,
@@ -47,6 +46,11 @@ const ready = {
   public_endpoint: endpoint,
 };
 const empty = { containers: [], total_count: 0 };
+const setup = {
+  ...ready,
+  image: `rg.fr-par.scw.cloud/doz-manager-production/setup:${sha}-4`,
+};
+const listing = (container) => ({ containers: [container], total_count: 1 });
 
 function mock(responses) {
   const calls = [];
@@ -80,25 +84,39 @@ test("configuration requires distinct UUIDs and a release-specific image", () =>
   );
 });
 
-test("first deployment creates the worker privately with only the database secret", async () => {
+test("first delivery updates the private setup container without sending secrets", async () => {
   const { calls, request } = mock([
     namespace,
-    empty,
+    listing(setup),
     { id: containerId },
     ready,
   ]);
   assert.equal((await deploy(request)).status, "ready");
   assert.deepEqual(
     calls.map((call) => call.method),
-    ["GET", "GET", "POST", "GET"],
+    ["GET", "GET", "PATCH", "GET"],
   );
   const payload = calls[2].body;
   assert.equal(payload.privacy, "private");
   assert.equal(payload.enable_private_endpoint, false);
   assert.equal(payload.private_network_id, privateNetwork);
-  assert.deepEqual(payload.secret_environment_variables, {
-    DATABASE_URL: env.BOOTSTRAP_DATABASE_URL,
-  });
+  assert.equal("secret_environment_variables" in payload, false);
+});
+
+test("target preflight checks the setup container using only reads", async () => {
+  const { calls, request } = mock([namespace, listing(setup)]);
+  await deployContainer(
+    "migration",
+    config,
+    env,
+    request,
+    async () => {},
+    true,
+  );
+  assert.deepEqual(
+    calls.map(({ method }) => method),
+    ["GET", "GET"],
+  );
 });
 
 test("update changes the image without passing runtime secrets", async () => {
@@ -116,17 +134,14 @@ test("update changes the image without passing runtime secrets", async () => {
   assert.equal("secret_environment_variables" in calls[2].body, false);
 });
 
-test("wrong namespace and missing bootstrap fail before container writes", async () => {
+test("wrong namespace and missing setup container fail before writes", async () => {
   const mismatch = mock([{ ...namespace, project_id: appNamespace }]);
   await assert.rejects(
     deploy(mismatch.request),
     /namespace or project mismatch/,
   );
   const missing = mock([namespace, empty]);
-  await assert.rejects(
-    deploy(missing.request, { ...config, bootstrap: false }),
-    /container missing/,
-  );
+  await assert.rejects(deploy(missing.request), /create the container/);
   assert.ok(
     [...mismatch.calls, ...missing.calls].every(
       (call) => call.method === "GET",
@@ -139,13 +154,34 @@ test("same commit cannot redeploy the worker even under a different run ID", asy
     namespace,
     { containers: [{ ...ready, image: `${ready.image}1` }], total_count: 1 },
   ]);
-  await assert.rejects(deploy(same.request), /commit is already configured/);
+  await assert.rejects(
+    deploy(same.request, { ...config, bootstrap: false }),
+    /commit is already configured/,
+  );
+});
+
+test("bootstrap refuses a public setup container and release refuses a setup image", async () => {
+  const publicSetup = mock([
+    namespace,
+    listing({ ...setup, privacy: "public" }),
+  ]);
+  await assert.rejects(deploy(publicSetup.request), /unexpected visibility/);
+  const nonBootstrap = mock([namespace, listing(setup)]);
+  await assert.rejects(
+    deploy(nonBootstrap.request, { ...config, bootstrap: false }),
+    /previously deployed release/,
+  );
+  assert.ok(
+    [...publicSetup.calls, ...nonBootstrap.calls].every(
+      (call) => call.method === "GET",
+    ),
+  );
 });
 
 test("readiness fails closed if provider reports a worker private ingress", async () => {
   const { request } = mock([
     namespace,
-    empty,
+    listing(setup),
     { id: containerId },
     { ...ready, private_endpoint: "internal" },
   ]);
