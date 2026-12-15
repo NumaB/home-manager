@@ -41,7 +41,7 @@ Ces vérifications restent à mettre en œuvre. Si la compatibilité ne peut pas
 
 Scaleway restaure un snapshot Block Storage vers une **nouvelle instance**. Une bascule vers cette instance peut écarter les écritures postérieures à l’horodatage du snapshot. Avant toute décision, identifier les écritures potentiellement perdues, vérifier s’il est possible de les réconcilier et confirmer le réseau privé et l’absence d’endpoint public de la cible. Vérifier l’intégrité des données et la compatibilité de l’API avant toute bascule. Conserver l’instance d’origine pendant la validation ; décider du nettoyage séparément.
 
-Le test de restauration reste requis avant la mise en production. Il ne sera planifié que lorsqu’un snapshot existera, que le coût de l’instance temporaire et de ses volumes sera connu et que l’utilisateur aura explicitement autorisé sa création. Le budget global de production reste non validé ; cette procédure n’autorise ni provisionnement ni dépense.
+Le test de restauration reste requis avant la mise en production. Il ne sera planifié que lorsqu’un snapshot existera, que le coût de l’instance temporaire et de ses volumes sera connu et que l’utilisateur aura explicitement autorisé sa création. L’utilisateur a accepté la cible budgétaire de 20 €/mois HT hors domaine, mais le coût complet reste incertain ; cette procédure n’autorise ni provisionnement ni dépense.
 
 ## Références officielles
 

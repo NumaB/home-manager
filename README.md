@@ -4,7 +4,7 @@ Application privée de gestion de maison Doz Manager. Les décisions d’archite
 
 ## Prérequis
 
-- Node.js **24** (minimum déclaré : 22.12)
+- Node.js **24** (minimum déclaré : 22.22)
 - pnpm **10.34.3** (version épinglée dans `package.json`)
 - Docker Compose
 
@@ -53,17 +53,21 @@ pnpm --filter @home-manager/web preview  # prévisualiser le build web localemen
 pnpm check      # ensemble des contrôles ci-dessus
 ```
 
-La CI GitHub Actions exécute ces contrôles et des tests de démarrage HTTP sur une base PostgreSQL temporaire dédiée au job. Elle applique les migrations versionnées avec `prisma migrate deploy`; elle n’utilise aucune donnée de production et ne déploie rien.
+La CI GitHub Actions exécute ces contrôles et des tests de démarrage HTTP sur une base PostgreSQL temporaire dédiée au job. Elle applique les migrations versionnées avec `prisma migrate deploy`; elle n’utilise aucune donnée de production et ne déploie rien. Il n’existe pas d’environnement hébergé de recette : les tests en CI ne sont pas un environnement persistant.
+
+## Images de production
+
+Les Dockerfiles [web](apps/web/Dockerfile) et [API](apps/api/Dockerfile) se construisent depuis la racine du monorepo. Voir le [guide de construction et de vérification locale](doc/production-containers.md). Ces images ne provisionnent ni ne déploient de services cloud.
 
 ## Environnement et configuration
 
 `.env.example` ne contient que des valeurs de développement sans secret. Copiez-le en `.env` pour le développement local ; les fichiers `.env` réels sont ignorés par Git. L’API attend `DATABASE_URL` et utilise `API_PORT` (3001 par défaut). Le web utilise `WEB_PORT` (3000 par défaut).
 
-Clerk est intégré à `apps/web` et NestJS. En local, le CLI écrit les clés de développement dans `apps/web/.env.local` (ignoré par Git) ; l’API lit sa clé secrète depuis ce fichier uniquement pour le développement local. Pour un nouveau clone, authentifiez le CLI et récupérez les clés de l’application choisie depuis `apps/web` avec `npx -y clerk@latest env pull`. En recette et en production, configurez séparément `VITE_CLERK_PUBLISHABLE_KEY`, `CLERK_SECRET_KEY`, `CLERK_AUTHORIZED_PARTIES`, `WEB_ORIGINS` et `VITE_API_BASE_URL` avec les valeurs propres à chaque environnement. La clé publishable et les variables `VITE_*` sont intégrées au build web ; `CLERK_SECRET_KEY` est un secret runtime de l’API et ne doit jamais être une variable de build publique. Consultez la [checklist de déploiement Clerk](doc/clerk-deployment-checklist.md) avant chaque mise en service. Ne partagez pas les clés de développement et de production.
+Clerk est intégré à `apps/web` et NestJS. En local, le CLI écrit les clés de développement dans `apps/web/.env.local` (ignoré par Git) ; l’API lit sa clé secrète depuis ce fichier uniquement pour le développement local. Pour un nouveau clone, authentifiez le CLI et récupérez les clés de l’application de développement depuis `apps/web` avec `npx -y clerk@latest env pull`. En production, configurez séparément `VITE_CLERK_PUBLISHABLE_KEY`, `CLERK_SECRET_KEY`, `CLERK_AUTHORIZED_PARTIES`, `WEB_ORIGINS` et `VITE_API_BASE_URL` avec les valeurs de production. Il n’y a pas d’instance ni de configuration Clerk de recette pour le moment ; une recette pourra être réintroduite ultérieurement avec des clés et des URL qui lui sont propres. La clé publishable et les variables `VITE_*` sont intégrées au build web ; `CLERK_SECRET_KEY` est nécessaire au runtime de l’API et du serveur web, jamais au build ni dans le navigateur. Consultez la [checklist de déploiement Clerk](doc/clerk-deployment-checklist.md) avant une mise en production. Ne partagez pas les clés de développement et de production.
 
 L’instance Clerk de développement est en mode **Invite-only**. La connexion se fait sur `/sign-in` et une inscription requiert un lien d’invitation valide. Les routes web sous `/_app` redirigent les visiteurs non authentifiés vers la connexion. NestJS vérifie le jeton Bearer Clerk sur toutes les routes sauf celles marquées explicitement publiques (`/api/health`), rattache l’identité à un membre PostgreSQL et attribue par défaut le rôle `USER`. `/api/auth/me` expose le membre courant et synchronise au mieux son nom depuis Clerk ; `useApiClient()` transmet le jeton de session aux appels REST.
 
-Les rôles applicatifs restent en base. Aucun rôle n’est modifiable depuis le navigateur. Le calendrier des réservations est implémenté sur `/` : affichage mensuel, création, modification et annulation, signalement non bloquant des chevauchements et votes lorsque l’approbation est activée. Les endpoints d’administration du réglage d’approbation et de désactivation des membres sont réservés aux `ADMIN` ; la page d’administration correspondante reste à développer.
+Les rôles applicatifs restent en base. Aucun rôle n’est modifiable depuis le navigateur. Le calendrier des réservations est implémenté sur `/calendar` : affichage mensuel, création, modification et annulation, signalement non bloquant des chevauchements et votes lorsque l’approbation est activée. Les endpoints d’administration du réglage d’approbation et de désactivation des membres sont réservés aux `ADMIN` ; la page d’administration correspondante reste à développer.
 
 ### Bootstrap du premier administrateur
 
@@ -86,13 +90,13 @@ Prisma 7 utilise le générateur JavaScript `prisma-client-js` et l’adaptateur
 
 Ce dépôt n’entérine pas les décisions non prises dans le document d’architecture :
 
-- région, produits et dimensionnement Scaleway, réseau, domaine/DNS, coût réel et configuration d’hébergement ; aucun déploiement ou Terraform n’est inclus ;
-- mécanisme d’état distant Terraform et ownership de l’instance PostgreSQL partagée ; isolation des identifiants recette/production et stratégie/rétention de sauvegarde à préciser ;
-- vérification de la prise en charge de Yahoo et choix définitif des méthodes de connexion ;
-- création/configuration des instances Clerk dédiées à la recette et à la production (voir la [checklist de déploiement Clerk](doc/clerk-deployment-checklist.md)) ;
-- déclencheur du déploiement en recette ;
+- vérifier avant tout plan réel les produits Scaleway à Paris, le moteur PostgreSQL et les contraintes du volume ; un squelette Terraform local existe dans [`infra/terraform`](infra/terraform/README.md), mais aucun plan ni provisionnement n’a eu lieu ;
+- configurer le workspace et l’état distant HCP Terraform après la fusion de l’infrastructure sur `main` : le service est rétabli et l’organisation Free est prête, mais aucun workspace n’existe ; voir les [décisions d’architecture](doc/architecture-decisions.md) ;
+- terminer la configuration Clerk de production après la mise en ligne HTTPS du web et de l’API ; l’instance de production existe déjà, mais Google OAuth reste en Testing (voir la [checklist de déploiement Clerk](doc/clerk-deployment-checklist.md)) ; Yahoo est reporté ;
+- mettre en œuvre le workflow GitHub Actions de livraison ; la responsabilité prévue est Terraform pour l’infrastructure et les namespaces, GitHub Actions pour les ressources conteneur. Le dépôt ne contient encore aucun workflow de livraison ;
+- tester le déploiement manuel en production, l’exécution privée des migrations, la restauration de la base et la procédure de retour arrière ;
 - automatisation éventuelle des invitations Clerk depuis l’interface d’administration (les invitations se gèrent pour l’instant dans Clerk).
 
 La PWA est une exigence du produit, mais le présent squelette n’ajoute pas encore de manifeste, service worker ou politique de cache hors ligne ; ces éléments restent une prochaine étape technique et ne sont pas implicites dans le rendu web minimal.
 
-La recette et la production partageraient une instance PostgreSQL, mais ses ressources et son domaine de panne seraient communs ; ce squelette ne suppose ni suspension ni isolation au niveau infrastructure. L’environnement hébergé d’intégration a été supprimé : les tests de CI utilisent une base temporaire, pas un environnement hébergé.
+Seuls le développement local et la production sont actuellement prévus ; aucune recette hébergée n’est configurée. La base PostgreSQL hébergée est réservée à la production. Une recette pourra être réintroduite ultérieurement, après décision sur son coût, son isolation (base et identifiants distincts) et sa configuration Clerk ; aucune donnée de production ne devra y être copiée. Les tests de CI utilisent une base temporaire, pas un environnement hébergé.
