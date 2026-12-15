@@ -1,7 +1,7 @@
 import type { IconName } from "../Icons";
 
 export const navigationItems = [
-  { to: "/", label: "navigation.calendar", icon: "calendar" },
+  { to: "/calendar", label: "navigation.calendar", icon: "calendar" },
   { to: "/checklist", label: "navigation.checklist", icon: "checklist" },
   { to: "/incidents", label: "navigation.declareIncident", icon: "tools" },
   { to: "/inventory", label: "navigation.inventory", icon: "inventory" },

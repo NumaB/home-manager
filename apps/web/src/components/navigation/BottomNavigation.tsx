@@ -22,9 +22,9 @@ export function BottomNavigation({
       aria-label={t("navigation.main")}
     >
       <BottomNavLink
-        to="/"
+        to="/calendar"
         label={t("navigation.calendar")}
-        active={pathname === "/"}
+        active={pathname === "/calendar"}
       >
         <Icons name="calendar" width={30} />
       </BottomNavLink>
@@ -57,7 +57,7 @@ export function BottomNavigation({
 }
 
 type BottomNavLinkProps = {
-  to: "/" | "/checklist" | "/incidents";
+  to: "/calendar" | "/checklist" | "/incidents";
   label: string;
   active: boolean;
   children: React.ReactNode;

@@ -33,7 +33,7 @@ async function bootstrap() {
     SwaggerModule.setup("api/docs", app, openApiDocument);
   }
 
-  const port = Number(process.env.API_PORT ?? 3001);
+  const port = Number(process.env.PORT ?? process.env.API_PORT ?? 3001);
   await app.listen(port, "0.0.0.0");
   console.log(`API listening on http://localhost:${port}/api/health`);
   if (process.env.NODE_ENV !== "production") {

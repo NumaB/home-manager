@@ -2,6 +2,7 @@ import { fileURLToPath } from "node:url";
 import { defineConfig, loadEnv } from "vite";
 import tailwindcss from "@tailwindcss/vite";
 import { tanstackStart } from "@tanstack/react-start/plugin/vite";
+import { nitro } from "nitro/vite";
 import viteReact from "@vitejs/plugin-react";
 
 export default defineConfig(({ mode }) => {
@@ -9,7 +10,12 @@ export default defineConfig(({ mode }) => {
   const port = Number(env.WEB_PORT ?? 3000);
 
   return {
-    plugins: [tailwindcss(), tanstackStart(), viteReact()],
+    plugins: [
+      tailwindcss(),
+      tanstackStart(),
+      nitro({ preset: "node-server" }),
+      viteReact(),
+    ],
     resolve: {
       alias: {
         "@components": fileURLToPath(

@@ -1,0 +1,14 @@
+**/.git
+**/.env
+**/.env.*
+**/.npmrc
+**/node_modules
+**/dist
+**/.output
+**/.nitro
+**/.tanstack
+**/.vinxi
+**/coverage
+**/routeTree.gen.ts
+**/.DS_Store
+.pi
