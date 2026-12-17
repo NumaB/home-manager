@@ -1,0 +1,84 @@
+name: Production worker network probe
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirmation:
+        description: "Type PATCH to authorize one worker network update"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: production-delivery
+  cancel-in-progress: false
+
+jobs:
+  probe:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && github.repository == 'NumaB/home-manager' && inputs.confirmation == 'PATCH'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: production
+    steps:
+      - name: Check and submit the existing worker network ID once
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SCW_DEPLOY_SECRET_KEY: ${{ secrets.SCW_DEPLOY_SECRET_KEY }}
+          SCW_PROJECT_ID: ${{ vars.SCW_PROJECT_ID }}
+          SCW_WORKER_NAMESPACE_ID: ${{ vars.SCW_WORKER_NAMESPACE_ID }}
+          SCW_PRIVATE_NETWORK_ID: ${{ vars.SCW_PRIVATE_NETWORK_ID }}
+        run: |
+          set -euo pipefail
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')" == "$GITHUB_SHA" ]]
+          unset GH_TOKEN
+          node --input-type=module <<'JS'
+          const { SCW_DEPLOY_SECRET_KEY: token, SCW_PROJECT_ID: project,
+            SCW_WORKER_NAMESPACE_ID: namespace, SCW_PRIVATE_NETWORK_ID: network } = process.env;
+          const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+          const setup = /^rg\.fr-par\.scw\.cloud\/doz-manager-production\/setup:[a-f0-9]{40}-\d+$/;
+          const base = 'https://api.scaleway.com/containers/v1/regions/fr-par';
+          const name = 'doz-manager-migrations';
+          let patchStarted = false;
+          const request = (path, method = 'GET', body) => fetch(base + path, {
+            method,
+            headers: { 'X-Auth-Token': token, 'Content-Type': 'application/json' },
+            body: body === undefined ? undefined : JSON.stringify(body),
+            redirect: 'error',
+            signal: AbortSignal.timeout(30000),
+          });
+          const get = async (path) => {
+            const response = await request(path);
+            if (!response.ok) throw new Error();
+            return response.json();
+          };
+          try {
+            if (!token || ![project, namespace, network].every((id) => uuid.test(id))) throw new Error();
+            const ns = await get(`/namespaces/${namespace}`);
+            if (ns.id !== namespace || ns.project_id !== project || ns.name !== 'doz-manager-production-migrations') throw new Error();
+            const query = new URLSearchParams({ project_id: project, namespace_id: namespace, name });
+            const list = await get(`/containers?${query}`);
+            if (list.total_count !== 1 || list.containers?.length !== 1) throw new Error();
+            const id = list.containers[0].id;
+            if (!uuid.test(id)) throw new Error();
+            const path = `/containers/${id}`;
+            const worker = await get(path);
+            if (worker.id !== id || worker.namespace_id !== namespace || worker.name !== name ||
+                worker.status !== 'ready' || worker.privacy !== 'private' ||
+                !setup.test(worker.image ?? '') || worker.private_network_id !== network) throw new Error();
+            patchStarted = true;
+            const response = await request(path, 'PATCH', { private_network_id: network });
+            console.log(`Scaleway PATCH: HTTP ${response.status}`);
+            for (const header of ['x-request-id', 'x-scaleway-request-id']) {
+              const value = response.headers.get(header);
+              if (value && /^[a-z0-9_-]{1,128}$/i.test(value)) console.log(`${header}: ${value}`);
+            }
+            process.exitCode = response.ok ? 0 : 1;
+          } catch {
+            console.error(patchStarted
+              ? 'PATCH result unknown. Check Scaleway before any retry.'
+              : 'Preflight could not verify the exact worker, setup image or network. No PATCH sent.');
+            process.exitCode = 1;
+          }
+          JS
