@@ -65,7 +65,8 @@ export function containerSettings(role, config, env) {
       privacy: worker ? "private" : "public",
       port: 8080,
       protocol: "http1",
-      https_connections_only: true,
+      // Scaleway's PATCH uses the singular key; GET returns https_connections_only.
+      https_connection_only: true,
       enable_default_public_endpoint: true,
       enable_private_endpoint: false,
       min_scale: 0,
