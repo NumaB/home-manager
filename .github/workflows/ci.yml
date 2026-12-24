@@ -41,6 +41,8 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - name: Test production worker ingress diagnostics without network access
+        run: node --test scripts/production-worker-ingress-probe.test.mjs
       - name: Apply Prisma migrations to temporary PostgreSQL
         run: pnpm --filter @home-manager/api db:migrate:deploy
       - name: Typecheck, test, format and build
