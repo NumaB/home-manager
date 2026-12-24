@@ -4,10 +4,14 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "Publish the inert setup image, deliver the first release, or deliver a normal release"
+        description: "Publish setup, bootstrap, recover run #51142199589, or deliver a normal release"
         type: choice
-        options: [prepare, bootstrap, release]
+        options: [prepare, bootstrap, resume-bootstrap, release]
         default: release
+      confirm_no_manual_migration:
+        description: "Recovery only: confirm no migration was started outside the workflow"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -29,7 +33,6 @@ jobs:
       SCW_APP_NAMESPACE_ID: ${{ vars.SCW_APP_NAMESPACE_ID }}
       SCW_WORKER_NAMESPACE_ID: ${{ vars.SCW_WORKER_NAMESPACE_ID }}
       SCW_PRIVATE_NETWORK_ID: ${{ vars.SCW_PRIVATE_NETWORK_ID }}
-      BOOTSTRAP: ${{ inputs.mode == 'bootstrap' }}
       DELIVERY_MODE: ${{ inputs.mode }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
@@ -53,6 +56,29 @@ jobs:
           if [[ "$DELIVERY_MODE" != prepare ]]; then
             node scripts/deploy-production-container.mjs preflight
           fi
+      - name: Verify interrupted bootstrap history before recovery
+        if: inputs.mode == 'resume-bootstrap'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CONFIRM_NO_MANUAL_MIGRATION: ${{ inputs.confirm_no_manual_migration }}
+        run: |
+          set -euo pipefail
+          if [[ "$CONFIRM_NO_MANUAL_MIGRATION" != true ]]; then
+            echo 'Recovery requires confirmation that no manual migration was started.' >&2
+            exit 1
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/production.yml/runs?branch=main&per_page=100" |
+            jq -e --argjson current "$GITHUB_RUN_NUMBER" '
+              [.workflow_runs[] | select(.run_number < $current)] | max_by(.run_number)
+              | .id == 51142199589 and .run_number == ($current - 1)
+              and .run_attempt == 1 and .conclusion == "failure"
+            ' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/51142199589/attempts/1/jobs" |
+            jq -e '
+              [.jobs[] | select(.name == "deliver") | .steps[] |
+                select(.name == "Run migration once and require explicit success") | .conclusion]
+              == ["skipped"]
+            ' >/dev/null
       - name: Build inert setup image without credentials
         if: inputs.mode == 'prepare'
         run: |

@@ -5,6 +5,10 @@ const apiOrigin = "https://api.scaleway.com/containers/v1/regions/fr-par";
 const images = "rg.fr-par.scw.cloud/doz-manager-production";
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const publicHosts = { api: "api.doz-manager.fr", web: "app.doz-manager.fr" };
+const interruptedBootstrapImages = {
+  migration: `${images}/migration:0ae59796d110ca1da6528687027000dce127ef9c-51142199589`,
+  setup: `${images}/setup:56c347c14efccde17d7bcc29e6a9e07cce29d142-49656014366`,
+};
 
 class ReleaseError extends Error {}
 
@@ -31,15 +35,16 @@ export function productionConfig(env) {
     "Expected four distinct Scaleway UUIDs (without region prefixes).",
   );
   requireValue(
-    env.BOOTSTRAP === "true" || env.BOOTSTRAP === "false",
-    "Missing boolean bootstrap setting.",
+    ["bootstrap", "resume-bootstrap", "release"].includes(env.DELIVERY_MODE),
+    "Invalid production delivery mode.",
   );
   return {
     projectId: SCW_PROJECT_ID,
     appNamespace: SCW_APP_NAMESPACE_ID,
     workerNamespace: SCW_WORKER_NAMESPACE_ID,
     privateNetwork: SCW_PRIVATE_NETWORK_ID,
-    bootstrap: env.BOOTSTRAP === "true",
+    bootstrap: env.DELIVERY_MODE !== "release",
+    resumeBootstrap: env.DELIVERY_MODE === "resume-bootstrap",
   };
 }
 
@@ -201,10 +206,29 @@ export async function deployContainer(
   const setupImage = new RegExp(
     `^${images.replaceAll(".", "\\.")}/setup:[a-f0-9]{40}-\\d+$`,
   ).test(existing.image ?? "");
-  requireValue(
-    config.bootstrap ? setupImage : !setupImage,
-    `${role}: bootstrap requires the inert setup image; normal delivery requires a previously deployed release.`,
-  );
+  if (config.resumeBootstrap) {
+    const expectedImage =
+      role === "migration"
+        ? interruptedBootstrapImages.migration
+        : interruptedBootstrapImages.setup;
+    requireValue(
+      existing.image === expectedImage,
+      `${role}: recovery requires the exact image left by the interrupted bootstrap.`,
+    );
+    if (role === "migration") {
+      requireValue(
+        existing.private_network_id === config.privateNetwork &&
+          existing.default_public_endpoint_enabled === true &&
+          !existing.private_endpoint,
+        `${role}: recovery found unexpected worker network settings.`,
+      );
+    }
+  } else {
+    requireValue(
+      config.bootstrap ? setupImage : !setupImage,
+      `${role}: bootstrap requires the inert setup image; normal delivery requires a previously deployed release.`,
+    );
+  }
   requireValue(
     existing.privacy === (config.bootstrap ? "private" : spec.privacy),
     `${role}: existing container has unexpected visibility; investigate before deploying.`,

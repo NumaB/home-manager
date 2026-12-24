@@ -11,6 +11,12 @@ Le [workflow](../.github/workflows/production.yml) est en revue dans la [PR #11]
 
 Le workflow n’autorise pas le bouton GitHub **Re-run jobs** et refuse un nouveau déploiement du worker pour le même commit déjà configuré. En cas de migration incertaine, **ne pas créer un autre commit pour contourner cet arrêt** : diagnostiquer l’état du worker et de la base selon la procédure d’exploitation avant toute action de reprise.
 
+## Reprise ponctuelle du bootstrap interrompu (#51142199589)
+
+Le mode manuel `resume-bootstrap` est réservé au [run #51142199589](https://github.com/NumaB/home-manager/actions/runs/51142199589), arrêté avant la migration. Avant tout lancement autorisé, vérifier qu’aucune migration n’a été engagée hors workflow ; si ce point est incertain, ne pas lancer la reprise. Cocher `confirm_no_manual_migration` seulement après cette vérification. Le workflow exige que le run interrompu soit la dernière livraison précédente et que l’étape de migration y ait été ignorée. Il contrôle aussi en lecture seule les trois images exactes : le worker sur la révision interrompue, l’API et le web encore sur `setup`, tous `ready` et `private`.
+
+La reprise construit et publie les images du nouveau SHA de `main` validé par CI, redéploie le worker avec le champ HTTPS corrigé, puis conserve les contrôles habituels avant l’appel unique de migration et le déploiement API/web. Comme lors d’un `bootstrap`, seuls les endpoints Scaleway sont vérifiés. Ce mode ne remet aucune image `setup` et ne convient pas à une seconde tentative : s’il échoue, inventorier l’état réel avant toute action, surtout si la migration a été appelée. Retirer ce mode dans une PR séparée une fois la reprise validée.
+
 ## Checklist avant toute activation
 
 - [ ] Revoir le contenu et le périmètre de la PR. Protéger `main`, le workflow et l’environnement GitHub `production` avant d’ajouter des secrets. Limiter les branches de l’environnement à **`main` uniquement** (pas de tags), désactiver le contournement administrateur si disponible et exiger `CI / verify` sur `main`. L’opérateur est seul : le lancement manuel est le garde-fou envisagé ; ne pas activer une règle d’approbation qui l’empêcherait d’opérer, et ne supposer aucune protection en place sans l’avoir contrôlée.
