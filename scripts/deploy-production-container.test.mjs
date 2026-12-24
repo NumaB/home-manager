@@ -25,7 +25,7 @@ const env = {
   RELEASE_SHA: sha,
   GITHUB_RUN_ID: "5",
   RELEASE_IMAGE: `rg.fr-par.scw.cloud/doz-manager-production/migration:${sha}-5`,
-  BOOTSTRAP: "true",
+  DELIVERY_MODE: "bootstrap",
 };
 const config = productionConfig(env);
 const namespace = {
@@ -104,6 +104,104 @@ test("first delivery updates the private setup container without sending secrets
   assert.equal(payload.enable_private_endpoint, false);
   assert.equal(payload.private_network_id, privateNetwork);
   assert.equal("secret_environment_variables" in payload, false);
+});
+
+test("recovery replaces only the interrupted worker image and requires HTTPS after the update", async () => {
+  const recovery = productionConfig({
+    ...env,
+    DELIVERY_MODE: "resume-bootstrap",
+  });
+  const interrupted = {
+    ...ready,
+    image:
+      "rg.fr-par.scw.cloud/doz-manager-production/migration:0ae59796d110ca1da6528687027000dce127ef9c-51142199589",
+    https_connections_only: false,
+  };
+  const { calls, request } = mock([
+    namespace,
+    listing(interrupted),
+    { id: containerId },
+    ready,
+  ]);
+  assert.equal((await deploy(request, recovery)).image, env.RELEASE_IMAGE);
+  assert.deepEqual(
+    calls.map(({ method }) => method),
+    ["GET", "GET", "PATCH", "GET"],
+  );
+  assert.equal(calls[2].body.https_connection_only, true);
+  const stillHttp = mock([
+    namespace,
+    listing(interrupted),
+    { id: containerId },
+    { ...ready, https_connections_only: false },
+  ]);
+  await assert.rejects(
+    deploy(stillHttp.request, recovery),
+    /unexpected network or privacy settings/,
+  );
+  for (const invalid of [
+    setup,
+    ready,
+    { ...interrupted, privacy: "public" },
+    { ...interrupted, private_network_id: null },
+  ]) {
+    const rejected = mock([namespace, listing(invalid)]);
+    await assert.rejects(
+      deploy(rejected.request, recovery),
+      /recovery requires|unexpected visibility|unexpected worker network/,
+    );
+    assert.deepEqual(
+      rejected.calls.map(({ method }) => method),
+      ["GET", "GET"],
+    );
+  }
+});
+
+test("recovery accepts only the exact private setup image for API and web", async () => {
+  const recovery = productionConfig({
+    ...env,
+    DELIVERY_MODE: "resume-bootstrap",
+  });
+  const appNs = {
+    ...namespace,
+    id: appNamespace,
+    name: "doz-manager-production",
+  };
+  for (const role of ["api", "web"]) {
+    const app = {
+      ...setup,
+      name: `doz-manager-${role}`,
+      namespace_id: appNamespace,
+      image:
+        "rg.fr-par.scw.cloud/doz-manager-production/setup:56c347c14efccde17d7bcc29e6a9e07cce29d142-49656014366",
+    };
+    const vars = {
+      ...env,
+      RELEASE_IMAGE: env.RELEASE_IMAGE.replace("/migration:", `/${role}:`),
+    };
+    const valid = mock([appNs, listing(app)]);
+    await deployContainer(
+      role,
+      recovery,
+      vars,
+      valid.request,
+      async () => {},
+      true,
+    );
+    assert.deepEqual(
+      valid.calls.map(({ method }) => method),
+      ["GET", "GET"],
+    );
+    const rejected = mock([appNs, listing({ ...app, image: setup.image })]);
+    await assert.rejects(
+      deployContainer(role, recovery, vars, rejected.request),
+      /exact image/,
+    );
+    assert.deepEqual(
+      rejected.calls.map(({ method }) => method),
+      ["GET", "GET"],
+    );
+  }
 });
 
 test("target preflight checks the setup container using only reads", async () => {
