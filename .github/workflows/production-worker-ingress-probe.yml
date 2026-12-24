@@ -1,0 +1,87 @@
+name: Production worker ingress probe
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: production-delivery
+  cancel-in-progress: false
+
+jobs:
+  probe:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && github.repository == 'NumaB/home-manager'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: production
+    steps:
+      - name: Compare worker health status without and with the deployment key
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SCW_DEPLOY_SECRET_KEY: ${{ secrets.SCW_DEPLOY_SECRET_KEY }}
+          SCW_PROJECT_ID: ${{ vars.SCW_PROJECT_ID }}
+          SCW_WORKER_NAMESPACE_ID: ${{ vars.SCW_WORKER_NAMESPACE_ID }}
+          SCW_PRIVATE_NETWORK_ID: ${{ vars.SCW_PRIVATE_NETWORK_ID }}
+        run: |
+          set -euo pipefail
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')" == "$GITHUB_SHA" ]]
+          unset GH_TOKEN
+          node --input-type=module <<'JS'
+          const { SCW_DEPLOY_SECRET_KEY: token, SCW_PROJECT_ID: project,
+            SCW_WORKER_NAMESPACE_ID: namespace, SCW_PRIVATE_NETWORK_ID: network } = process.env;
+          const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+          const base = 'https://api.scaleway.com/containers/v1/regions/fr-par';
+          const name = 'doz-manager-migrations';
+          const image = 'rg.fr-par.scw.cloud/doz-manager-production/migration:936bd1426445c074e79889d6a7f3bd25af0a5f77-51570648478';
+          const get = (url, headers = {}) => fetch(url, {
+            method: 'GET', headers, redirect: 'manual', signal: AbortSignal.timeout(30000),
+          });
+          const auth = token ? { 'X-Auth-Token': token } : {};
+          const management = async (path, label) => {
+            const response = await get(base + path, auth);
+            if (!response.ok) {
+              console.log(`${label}: HTTP ${response.status}`);
+              await response.body?.cancel();
+              throw new Error();
+            }
+            return response.json();
+          };
+          let health;
+          try {
+            if (!token || ![project, namespace, network].every((id) => uuid.test(id))) throw new Error();
+            const ns = await management(`/namespaces/${namespace}`, 'Namespace lookup');
+            if (ns.id !== namespace || ns.project_id !== project || ns.name !== 'doz-manager-production-migrations') throw new Error();
+            const query = new URLSearchParams({ project_id: project, namespace_id: namespace, name });
+            const list = await management(`/containers?${query}`, 'Worker lookup');
+            if (list.total_count !== 1 || list.containers?.length !== 1) throw new Error();
+            const id = list.containers[0].id;
+            if (!uuid.test(id)) throw new Error();
+            const worker = await management(`/containers/${id}`, 'Worker read');
+            if (worker.id !== id || worker.namespace_id !== namespace || worker.name !== name ||
+                worker.image !== image || worker.status !== 'ready' || worker.privacy !== 'private' ||
+                worker.https_connections_only !== true || worker.default_public_endpoint_enabled !== true ||
+                worker.private_endpoint || worker.private_network_id !== network) throw new Error();
+            const endpoint = worker.public_endpoint;
+            if (typeof endpoint !== 'string' ||
+                !/^(?:https:\/\/)?[a-z0-9-]+\.fnc\.fr-par\.scw\.cloud\/?$/.test(endpoint)) throw new Error();
+            health = new URL('/health', endpoint.startsWith('https://') ? endpoint : `https://${endpoint}`);
+          } catch {
+            console.error('Could not verify the expected private HTTPS worker. No ingress probe sent.');
+            process.exit(1);
+          }
+          let bothDenied = true;
+          for (const [label, headers] of [['No token', {}], ['Deployment key', auth]]) {
+            try {
+              const response = await get(health, headers);
+              console.log(`${label}: HTTP ${response.status}`);
+              bothDenied &&= response.status === 403;
+              await response.body?.cancel();
+            } catch {
+              console.log(`${label}: request failed without a usable result`);
+              bothDenied = false;
+            }
+          }
+          process.exitCode = bothDenied ? 0 : 1;
+          JS
