@@ -17,6 +17,11 @@ jobs:
     timeout-minutes: 5
     environment: production
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
       - name: Compare worker health status without and with the deployment key
         env:
           GH_TOKEN: ${{ github.token }}
