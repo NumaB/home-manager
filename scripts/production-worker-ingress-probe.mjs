@@ -1,0 +1,185 @@
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const apiBase = "https://api.scaleway.com/containers/v1/regions/fr-par";
+const workerName = "doz-manager-migrations";
+const expectedNamespaceName = "doz-manager-production-migrations";
+const expectedImage =
+  "rg.fr-par.scw.cloud/doz-manager-production/migration:936bd1426445c074e79889d6a7f3bd25af0a5f77-51570648478";
+const endpointPattern =
+  /^(?:https:\/\/)?[a-z0-9-]+\.fnc\.fr-par\.scw\.cloud\/?$/;
+
+export class ProbeCheckError extends Error {
+  constructor(stage) {
+    super(stage);
+    this.name = "ProbeCheckError";
+    this.stage = stage;
+  }
+}
+
+function check(stage, condition) {
+  if (!condition) throw new ProbeCheckError(stage);
+}
+
+async function cancelBody(response) {
+  try {
+    await response.body?.cancel();
+  } catch {
+    // The response body is intentionally not inspected or logged.
+  }
+}
+
+async function managementGet(path, label, auth, request, report) {
+  let response;
+  try {
+    response = await request(`${apiBase}${path}`, {
+      method: "GET",
+      headers: auth,
+      redirect: "manual",
+      signal: AbortSignal.timeout(30_000),
+    });
+  } catch {
+    throw new ProbeCheckError(`${label} API read`);
+  }
+  if (!response.ok) {
+    report(`Management API ${label}: HTTP ${response.status}`);
+    await cancelBody(response);
+    throw new ProbeCheckError(`${label} API read`);
+  }
+  try {
+    return await response.json();
+  } catch {
+    throw new ProbeCheckError(`${label} API response`);
+  }
+}
+
+export async function readExpectedWorker(
+  env,
+  request = fetch,
+  report = console.log,
+) {
+  const token = env.SCW_DEPLOY_SECRET_KEY;
+  const project = env.SCW_PROJECT_ID;
+  const namespace = env.SCW_WORKER_NAMESPACE_ID;
+  const network = env.SCW_PRIVATE_NETWORK_ID;
+  const auth = token ? { "X-Auth-Token": token } : {};
+
+  check("deployment credential presence", Boolean(token));
+  check("project ID format", uuid.test(project ?? ""));
+  check("worker namespace ID format", uuid.test(namespace ?? ""));
+  check("private network ID format", uuid.test(network ?? ""));
+
+  const ns = await managementGet(
+    `/namespaces/${namespace}`,
+    "Namespace lookup",
+    auth,
+    request,
+    report,
+  );
+  check("namespace identity", ns.id === namespace);
+  check("namespace name", ns.name === expectedNamespaceName);
+  check("namespace project", ns.project_id === project);
+
+  const query = new URLSearchParams({
+    project_id: project,
+    namespace_id: namespace,
+    name: workerName,
+  });
+  const list = await managementGet(
+    `/containers?${query}`,
+    "Worker lookup",
+    auth,
+    request,
+    report,
+  );
+  check("worker list total count", list.total_count === 1);
+  check(
+    "worker list size",
+    Array.isArray(list.containers) && list.containers.length === 1,
+  );
+
+  const id = list.containers[0].id;
+  check("worker ID format", uuid.test(id ?? ""));
+  const worker = await managementGet(
+    `/containers/${id}`,
+    "Worker read",
+    auth,
+    request,
+    report,
+  );
+  check(
+    "worker identity",
+    worker.id === id &&
+      worker.namespace_id === namespace &&
+      worker.name === workerName,
+  );
+  check("worker release revision", worker.image === expectedImage);
+  check("worker state", worker.status === "ready");
+  check("worker privacy", worker.privacy === "private");
+  check("worker HTTPS setting", worker.https_connections_only === true);
+  check(
+    "standard endpoint setting",
+    worker.default_public_endpoint_enabled === true,
+  );
+  check("private endpoint setting", !worker.private_endpoint);
+  check("private network setting", worker.private_network_id === network);
+
+  const endpoint = worker.public_endpoint;
+  check("endpoint value", typeof endpoint === "string");
+  check("endpoint URL validation", endpointPattern.test(endpoint));
+  try {
+    return {
+      health: new URL(
+        "/health",
+        endpoint.startsWith("https://") ? endpoint : `https://${endpoint}`,
+      ),
+      auth,
+    };
+  } catch {
+    throw new ProbeCheckError("endpoint URL validation");
+  }
+}
+
+export async function probeWorkerHealth(
+  env,
+  request = fetch,
+  report = console.log,
+) {
+  const { health, auth } = await readExpectedWorker(env, request, report);
+  let bothDenied = true;
+  for (const [label, headers] of [
+    ["No token", {}],
+    ["Deployment key", auth],
+  ]) {
+    try {
+      const response = await request(health, {
+        method: "GET",
+        headers,
+        redirect: "manual",
+        signal: AbortSignal.timeout(30_000),
+      });
+      report(`${label}: HTTP ${response.status}`);
+      bothDenied &&= response.status === 403;
+      await cancelBody(response);
+    } catch {
+      report(`${label}: request failed without a usable result`);
+      bothDenied = false;
+    }
+  }
+  return bothDenied;
+}
+
+if (
+  process.argv[1] &&
+  resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+) {
+  try {
+    const passed = await probeWorkerHealth(process.env);
+    process.exitCode = passed ? 0 : 1;
+  } catch (error) {
+    const stage = error instanceof ProbeCheckError ? error.stage : "precheck";
+    console.error(`Precheck failed at ${stage}. No ingress probe sent.`);
+    process.exitCode = 1;
+  }
+}
