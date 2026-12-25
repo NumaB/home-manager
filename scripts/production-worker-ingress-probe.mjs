@@ -1,5 +1,6 @@
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { defaultOrigin } from "./deploy-production-container.mjs";
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const apiBase = "https://api.scaleway.com/containers/v1/regions/fr-par";
@@ -7,9 +8,6 @@ const workerName = "doz-manager-migrations";
 const expectedNamespaceName = "doz-manager-production-migrations";
 const expectedImage =
   "rg.fr-par.scw.cloud/doz-manager-production/migration:936bd1426445c074e79889d6a7f3bd25af0a5f77-51570648478";
-const endpointPattern =
-  /^(?:https:\/\/)?[a-z0-9-]+\.fnc\.fr-par\.scw\.cloud\/?$/;
-
 export class ProbeCheckError extends Error {
   constructor(stage) {
     super(stage);
@@ -126,14 +124,10 @@ export async function readExpectedWorker(
   check("private network setting", worker.private_network_id === network);
 
   const endpoint = worker.public_endpoint;
-  check("endpoint value", typeof endpoint === "string");
-  check("endpoint URL validation", endpointPattern.test(endpoint));
+  check("endpoint value", typeof endpoint === "string" && endpoint.length > 0);
   try {
     return {
-      health: new URL(
-        "/health",
-        endpoint.startsWith("https://") ? endpoint : `https://${endpoint}`,
-      ),
+      health: new URL("/health", defaultOrigin(endpoint)),
       auth,
     };
   } catch {

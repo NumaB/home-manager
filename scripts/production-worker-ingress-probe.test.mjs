@@ -154,6 +154,30 @@ test("precheck names the exact namespace, list, worker, and endpoint validation"
   }
 });
 
+test("endpoint validation accepts safe Scaleway origins including nested labels", async (t) => {
+  for (const public_endpoint of [
+    "worker.fnc.fr-par.scw.cloud",
+    "https://worker.fnc.fr-par.scw.cloud/",
+    "worker.internal.fnc.fr-par.scw.cloud",
+  ]) {
+    await t.test(
+      "accepts a valid Scaleway origin without probing it",
+      async () => {
+        const { request, calls } = apiRequest({ worker: { public_endpoint } });
+        const result = await readExpectedWorker(env, request, () => {});
+        const expectedHost = public_endpoint
+          .replace(/^https:\/\//, "")
+          .replace(/\/$/, "");
+        assert.equal(result.health.href, `https://${expectedHost}/health`);
+        assert.equal(calls.length, 3);
+        assert.ok(
+          calls.every(({ url }) => url.hostname === "api.scaleway.com"),
+        );
+      },
+    );
+  }
+});
+
 test("endpoint validation remains strict and makes no network calls for rejected forms", async (t) => {
   const invalidEndpoints = [
     "http://worker.fnc.fr-par.scw.cloud",
@@ -163,7 +187,7 @@ test("endpoint validation remains strict and makes no network calls for rejected
     "https://worker.fnc.fr-par.scw.cloud?query=value",
     "https://worker.fnc.fr-par.scw.cloud#fragment",
     "https://worker.other.scw.cloud",
-    "https://a.b.fnc.fr-par.scw.cloud",
+    "https://worker.fnc.fr-par.scw.cloud.evil.example",
   ];
   for (const public_endpoint of invalidEndpoints) {
     await t.test("rejects endpoint syntax without displaying it", async () => {
