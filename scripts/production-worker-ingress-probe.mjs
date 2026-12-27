@@ -153,7 +153,19 @@ export async function probeWorkerHealth(
         redirect: "manual",
         signal: AbortSignal.timeout(30_000),
       });
-      report(`${label}: HTTP ${response.status}`);
+      if (label === "Deployment key") {
+        const receivedAt = new Date().toISOString();
+        const requestId = response.headers.get("x-request-id");
+        const safeRequestId =
+          requestId?.length === 36 &&
+          uuid.test(requestId.toLowerCase()) &&
+          requestId.toLowerCase() !== env.SCW_DEPLOY_SECRET_KEY.toLowerCase();
+        report(
+          `${label}: HTTP ${response.status}; received at ${receivedAt}; X-Request-ID: ${safeRequestId ? requestId : requestId === null ? "missing" : "omitted"}`,
+        );
+      } else {
+        report(`${label}: HTTP ${response.status}`);
+      }
       bothDenied &&= response.status === 403;
       await cancelBody(response);
     } catch {

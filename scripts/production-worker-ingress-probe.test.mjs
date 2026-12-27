@@ -70,6 +70,7 @@ function apiRequest(overrides = {}, healthOutcomes = []) {
     if (url.pathname === "/health") {
       const outcome = healthOutcomes[healthIndex++];
       if (outcome instanceof Error) throw outcome;
+      if (outcome instanceof Response) return outcome;
       return response(outcome ?? 403);
     }
     if (url.pathname.endsWith("/namespaces/" + env.SCW_WORKER_NAMESPACE_ID))
@@ -218,6 +219,61 @@ test("management API status is logged separately and does not expose values", as
   assert.ok(!reports.join(" ").includes("response body"));
 });
 
+function deploymentReport(status, requestId) {
+  return new RegExp(
+    `^Deployment key: HTTP ${status}; received at \\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z; X-Request-ID: ${requestId}$`,
+  );
+}
+
+test("unexpected deployment key success reports its UTC timestamp and request ID only", async () => {
+  const id = "12345678-abcd-1234-5678-abcdef123456";
+  const { request } = apiRequest({}, [
+    new Response(null, {
+      status: 403,
+      headers: { "X-Request-ID": "00000000-0000-0000-0000-000000000000" },
+    }),
+    new Response("do-not-log-body", {
+      status: 200,
+      headers: { "X-Request-ID": id, "X-Other": "do-not-log-header" },
+    }),
+  ]);
+  const reports = [];
+  assert.equal(
+    await probeWorkerHealth(env, request, (line) => reports.push(line)),
+    false,
+  );
+  assert.equal(reports.length, 2);
+  assert.equal(reports[0], "No token: HTTP 403");
+  assert.match(reports[1], deploymentReport(200, id));
+});
+
+test("unsafe, combined and secret-matching request IDs are not echoed", async () => {
+  const id = "12345678-abcd-1234-5678-abcdef123456";
+  const credentials = { ...env, SCW_DEPLOY_SECRET_KEY: id };
+  for (const value of [
+    "::warning::untrusted",
+    `${id}, ${id}`,
+    id.toUpperCase(),
+  ]) {
+    const { request } = apiRequest({}, [
+      403,
+      new Response(null, {
+        status: 403,
+        headers: { "x-request-id": value },
+      }),
+    ]);
+    const reports = [];
+    assert.equal(
+      await probeWorkerHealth(credentials, request, (line) =>
+        reports.push(line),
+      ),
+      true,
+    );
+    assert.equal(reports.length, 2);
+    assert.match(reports[1], deploymentReport(403, "omitted"));
+  }
+});
+
 test("both health probes run and report separate statuses when the first status is unexpected", async () => {
   const { request, calls } = apiRequest({}, [200, 403]);
   const reports = [];
@@ -235,7 +291,9 @@ test("both health probes run and report separate statuses when the first status 
     healthCalls.map(({ options }) => options.headers),
     [{}, { "X-Auth-Token": env.SCW_DEPLOY_SECRET_KEY }],
   );
-  assert.deepEqual(reports, ["No token: HTTP 200", "Deployment key: HTTP 403"]);
+  assert.equal(reports.length, 2);
+  assert.equal(reports[0], "No token: HTTP 200");
+  assert.match(reports[1], deploymentReport(403, "missing"));
   assert.ok(!reports.join(" ").includes(env.SCW_DEPLOY_SECRET_KEY));
 });
 
@@ -251,10 +309,9 @@ test("both health probes run after a transport error without logging its details
   const healthCalls = calls.filter(({ url }) => url.pathname === "/health");
   assert.equal(passed, false);
   assert.equal(healthCalls.length, 2);
-  assert.deepEqual(reports, [
-    "No token: request failed without a usable result",
-    "Deployment key: HTTP 403",
-  ]);
+  assert.equal(reports.length, 2);
+  assert.equal(reports[0], "No token: request failed without a usable result");
+  assert.match(reports[1], deploymentReport(403, "missing"));
   assert.ok(!reports.join(" ").includes("private URL"));
   assert.ok(!reports.join(" ").includes(env.SCW_DEPLOY_SECRET_KEY));
 });
