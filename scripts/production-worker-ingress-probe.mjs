@@ -1,13 +1,13 @@
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defaultOrigin } from "./deploy-production-container.mjs";
+import { recoveryImage, recoverySha } from "./production-recovery-release.mjs";
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const apiBase = "https://api.scaleway.com/containers/v1/regions/fr-par";
 const workerName = "doz-manager-migrations";
 const expectedNamespaceName = "doz-manager-production-migrations";
-const expectedRevision = "936bd1426445c074e79889d6a7f3bd25af0a5f77";
-const expectedImage = `rg.fr-par.scw.cloud/doz-manager-production/migration:${expectedRevision}-51570648478`;
+const expectedImage = recoveryImage("migration");
 export class ProbeCheckError extends Error {
   constructor(stage) {
     super(stage);
@@ -211,8 +211,7 @@ export async function probeDedicatedWorkerHealth(
     report("Worker readiness and revision not confirmed: invalid JSON");
     return false;
   }
-  const confirmed =
-    body?.outcome === "ready" && body?.revision === expectedRevision;
+  const confirmed = body?.outcome === "ready" && body?.revision === recoverySha;
   report(
     confirmed
       ? "Worker readiness and expected revision confirmed"
