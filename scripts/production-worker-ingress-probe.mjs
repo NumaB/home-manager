@@ -6,8 +6,8 @@ const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const apiBase = "https://api.scaleway.com/containers/v1/regions/fr-par";
 const workerName = "doz-manager-migrations";
 const expectedNamespaceName = "doz-manager-production-migrations";
-const expectedImage =
-  "rg.fr-par.scw.cloud/doz-manager-production/migration:936bd1426445c074e79889d6a7f3bd25af0a5f77-51570648478";
+const expectedRevision = "936bd1426445c074e79889d6a7f3bd25af0a5f77";
+const expectedImage = `rg.fr-par.scw.cloud/doz-manager-production/migration:${expectedRevision}-51570648478`;
 export class ProbeCheckError extends Error {
   constructor(stage) {
     super(stage);
@@ -176,12 +176,61 @@ export async function probeWorkerHealth(
   return bothDenied;
 }
 
+export async function probeDedicatedWorkerHealth(
+  env,
+  request = fetch,
+  report = console.log,
+) {
+  const token = env.MIGRATION_WORKER_IAM_TOKEN;
+  check("invocation credential presence", Boolean(token));
+  check("distinct invocation credential", token !== env.SCW_DEPLOY_SECRET_KEY);
+  const { health } = await readExpectedWorker(env, request, report);
+
+  let response;
+  try {
+    response = await request(health, {
+      method: "GET",
+      headers: { "X-Auth-Token": token },
+      redirect: "manual",
+      signal: AbortSignal.timeout(30_000),
+    });
+  } catch {
+    report("Invocation key: request failed without a usable result");
+    return false;
+  }
+  report(`Invocation key: HTTP ${response.status}`);
+  if (response.status !== 200) {
+    await cancelBody(response);
+    return false;
+  }
+
+  let body;
+  try {
+    body = await response.json();
+  } catch {
+    report("Worker readiness and revision not confirmed: invalid JSON");
+    return false;
+  }
+  const confirmed =
+    body?.outcome === "ready" && body?.revision === expectedRevision;
+  report(
+    confirmed
+      ? "Worker readiness and expected revision confirmed"
+      : "Worker readiness and expected revision not confirmed",
+  );
+  return confirmed;
+}
+
 if (
   process.argv[1] &&
   resolve(process.argv[1]) === fileURLToPath(import.meta.url)
 ) {
   try {
-    const passed = await probeWorkerHealth(process.env);
+    const mode = process.argv[2] ?? "denials";
+    check("probe mode", mode === "denials" || mode === "dedicated");
+    const probe =
+      mode === "dedicated" ? probeDedicatedWorkerHealth : probeWorkerHealth;
+    const passed = await probe(process.env);
     process.exitCode = passed ? 0 : 1;
   } catch (error) {
     const stage = error instanceof ProbeCheckError ? error.stage : "precheck";
