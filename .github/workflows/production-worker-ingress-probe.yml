@@ -2,6 +2,13 @@ name: Production worker ingress probe
 
 on:
   workflow_dispatch:
+    inputs:
+      mode:
+        description: "Verify the dedicated invocation identity or compare ingress denials"
+        type: choice
+        required: true
+        options: [dedicated, denials]
+        default: dedicated
 
 permissions:
   contents: read
@@ -22,15 +29,26 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Compare worker health status without and with the deployment key
+      - name: Verify the checkout is still the head of main
         env:
           GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')" == "$GITHUB_SHA" ]]
+      - name: Compare worker health status without and with the deployment key
+        if: inputs.mode == 'denials'
+        env:
           SCW_DEPLOY_SECRET_KEY: ${{ secrets.SCW_DEPLOY_SECRET_KEY }}
           SCW_PROJECT_ID: ${{ vars.SCW_PROJECT_ID }}
           SCW_WORKER_NAMESPACE_ID: ${{ vars.SCW_WORKER_NAMESPACE_ID }}
           SCW_PRIVATE_NETWORK_ID: ${{ vars.SCW_PRIVATE_NETWORK_ID }}
-        run: |
-          set -euo pipefail
-          [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')" == "$GITHUB_SHA" ]]
-          unset GH_TOKEN
-          node scripts/production-worker-ingress-probe.mjs
+        run: node scripts/production-worker-ingress-probe.mjs
+      - name: Verify worker health with the dedicated invocation key only
+        if: inputs.mode == 'dedicated'
+        env:
+          SCW_DEPLOY_SECRET_KEY: ${{ secrets.SCW_DEPLOY_SECRET_KEY }}
+          SCW_PROJECT_ID: ${{ vars.SCW_PROJECT_ID }}
+          SCW_WORKER_NAMESPACE_ID: ${{ vars.SCW_WORKER_NAMESPACE_ID }}
+          SCW_PRIVATE_NETWORK_ID: ${{ vars.SCW_PRIVATE_NETWORK_ID }}
+          MIGRATION_WORKER_IAM_TOKEN: ${{ secrets.MIGRATION_WORKER_IAM_TOKEN }}
+        run: node scripts/production-worker-ingress-probe.mjs dedicated

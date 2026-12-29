@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   ProbeCheckError,
+  probeDedicatedWorkerHealth,
   probeWorkerHealth,
   readExpectedWorker,
 } from "./production-worker-ingress-probe.mjs";
@@ -314,4 +315,132 @@ test("both health probes run after a transport error without logging its details
   assert.match(reports[1], deploymentReport(403, "missing"));
   assert.ok(!reports.join(" ").includes("private URL"));
   assert.ok(!reports.join(" ").includes(env.SCW_DEPLOY_SECRET_KEY));
+});
+
+const invocationEnv = {
+  ...env,
+  MIGRATION_WORKER_IAM_TOKEN: "invocation-key-must-not-be-logged",
+};
+const ready = {
+  outcome: "ready",
+  revision: "936bd1426445c074e79889d6a7f3bd25af0a5f77",
+};
+
+test("the dedicated mode sends a single authenticated GET only after the management reads", async (t) => {
+  const notConfirmed = "Worker readiness and expected revision not confirmed";
+  const cases = [
+    [
+      "valid response",
+      response(200, ready),
+      true,
+      [
+        "Invocation key: HTTP 200",
+        "Worker readiness and expected revision confirmed",
+      ],
+    ],
+    [
+      "wrong revision",
+      response(200, { ...ready, revision: "do-not-log-revision" }),
+      false,
+      ["Invocation key: HTTP 200", notConfirmed],
+    ],
+    [
+      "wrong outcome",
+      response(200, { ...ready, outcome: "do-not-log-outcome" }),
+      false,
+      ["Invocation key: HTTP 200", notConfirmed],
+    ],
+    [
+      "invalid JSON",
+      new Response("do-not-log-body"),
+      false,
+      [
+        "Invocation key: HTTP 200",
+        "Worker readiness and revision not confirmed: invalid JSON",
+      ],
+    ],
+    [
+      "forbidden",
+      response(403, { detail: "do-not-log-body" }),
+      false,
+      ["Invocation key: HTTP 403"],
+    ],
+    [
+      "redirect",
+      Response.redirect("https://private.example/health"),
+      false,
+      ["Invocation key: HTTP 302"],
+    ],
+    [
+      "network error",
+      new Error("do-not-log-error"),
+      false,
+      ["Invocation key: request failed without a usable result"],
+    ],
+  ];
+  for (const [label, workerResponse, expected, expectedReports] of cases) {
+    await t.test(label, async () => {
+      const { request, calls } = apiRequest({}, [workerResponse]);
+      const reports = [];
+      assert.equal(
+        await probeDedicatedWorkerHealth(invocationEnv, request, (line) =>
+          reports.push(line),
+        ),
+        expected,
+      );
+      assert.equal(calls.length, 4);
+      for (const { url, options } of calls.slice(0, 3)) {
+        assert.equal(url.origin, "https://api.scaleway.com");
+        assert.equal(options.method, "GET");
+        assert.deepEqual(options.headers, {
+          "X-Auth-Token": env.SCW_DEPLOY_SECRET_KEY,
+        });
+      }
+      const { url, options } = calls[3];
+      assert.equal(url.href, `https://${endpoint}/health`);
+      assert.equal(options.method, "GET");
+      assert.equal(options.redirect, "manual");
+      assert.deepEqual(options.headers, {
+        "X-Auth-Token": invocationEnv.MIGRATION_WORKER_IAM_TOKEN,
+      });
+      assert.deepEqual(reports, expectedReports);
+    });
+  }
+});
+
+test("the dedicated mode never calls ingress when the target or origin fails validation", async () => {
+  for (const [worker, stage] of [
+    [{ image: "unexpected" }, "worker release revision"],
+    [{ public_endpoint: "https://worker.example" }, "endpoint URL validation"],
+  ]) {
+    const { request, calls } = apiRequest({ worker });
+    await assert.rejects(
+      probeDedicatedWorkerHealth(invocationEnv, request, () => {}),
+      (error) => error instanceof ProbeCheckError && error.stage === stage,
+    );
+    assert.equal(calls.length, 3);
+    for (const { url, options } of calls) {
+      assert.equal(url.origin, "https://api.scaleway.com");
+      assert.deepEqual(options.headers, {
+        "X-Auth-Token": env.SCW_DEPLOY_SECRET_KEY,
+      });
+    }
+  }
+});
+
+test("missing or reused invocation credentials fail before any request", async () => {
+  for (const [token, stage] of [
+    ["", "invocation credential presence"],
+    [env.SCW_DEPLOY_SECRET_KEY, "distinct invocation credential"],
+  ]) {
+    const { request, calls } = apiRequest();
+    await assert.rejects(
+      probeDedicatedWorkerHealth(
+        { ...invocationEnv, MIGRATION_WORKER_IAM_TOKEN: token },
+        request,
+      ),
+      (error) => error instanceof ProbeCheckError && error.stage === stage,
+    );
+    assert.equal(calls.length, 0);
+  }
 });
