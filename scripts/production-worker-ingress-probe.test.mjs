@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   ProbeCheckError,
   probeDedicatedWorkerHealth,
+  probeRecoveryWorkerHealth,
   probeWorkerHealth,
   readExpectedWorker,
 } from "./production-worker-ingress-probe.mjs";
@@ -426,6 +427,140 @@ test("the dedicated mode never calls ingress when the target or origin fails val
       });
     }
   }
+});
+
+test("recovery health matches the recovery GET and reports only safe diagnostics", async (t) => {
+  const confirmed =
+    "Recovery health: expected revision confirmed; outcome ready confirmed";
+  const cases = [
+    [
+      "ready",
+      response(200, ready),
+      true,
+      ["Recovery health: HTTP 200", confirmed],
+    ],
+    [
+      "incorrect revision",
+      response(200, { ...ready, revision: "do-not-log" }),
+      false,
+      [
+        "Recovery health: HTTP 200",
+        "Recovery health: expected revision not confirmed; outcome ready confirmed",
+      ],
+    ],
+    [
+      "incorrect outcome",
+      response(200, { ...ready, outcome: "do-not-log" }),
+      false,
+      [
+        "Recovery health: HTTP 200",
+        "Recovery health: expected revision confirmed; outcome ready not confirmed",
+      ],
+    ],
+    [
+      "invalid JSON",
+      new Response("do-not-log"),
+      false,
+      ["Recovery health: HTTP 200", "Recovery health: invalid JSON"],
+    ],
+    [
+      "body read error",
+      new Response(
+        new ReadableStream({ start: (c) => c.error(new Error("do-not-log")) }),
+      ),
+      false,
+      [
+        "Recovery health: HTTP 200",
+        "Recovery health: could not read response body",
+      ],
+    ],
+    [
+      "timeout while reading",
+      new Response(
+        new ReadableStream({
+          start: (c) => c.error(new DOMException("do-not-log", "TimeoutError")),
+        }),
+      ),
+      false,
+      [
+        "Recovery health: HTTP 200",
+        "Recovery health: timeout while reading response (15 s)",
+      ],
+    ],
+    [
+      "redirect not followed",
+      Response.redirect("https://private.example/health"),
+      false,
+      ["Recovery health: HTTP 302"],
+    ],
+    [
+      "forbidden",
+      response(403, { detail: "do-not-log" }),
+      false,
+      ["Recovery health: HTTP 403"],
+    ],
+    [
+      "timeout before headers",
+      new DOMException("do-not-log", "TimeoutError"),
+      false,
+      ["Recovery health: timeout before response (15 s)"],
+    ],
+    [
+      "transport error",
+      new Error("do-not-log"),
+      false,
+      ["Recovery health: transport error before response"],
+    ],
+  ];
+  for (const [label, reply, passed, expectedLogs] of cases) {
+    await t.test(label, async () => {
+      const { request, calls } = apiRequest({}, [reply]);
+      const reports = [];
+      assert.equal(
+        await probeRecoveryWorkerHealth(invocationEnv, request, (line) =>
+          reports.push(line),
+        ),
+        passed,
+      );
+      assert.equal(calls.length, 4);
+      for (const { url, options } of calls.slice(0, 3)) {
+        assert.equal(url.origin, "https://api.scaleway.com");
+        assert.equal(options.method, "GET");
+        assert.deepEqual(options.headers, {
+          "X-Auth-Token": env.SCW_DEPLOY_SECRET_KEY,
+        });
+      }
+      const { url, options } = calls[3];
+      assert.equal(url.href, `https://${endpoint}/health`);
+      assert.equal(options.method, "GET");
+      assert.equal(options.redirect, "manual");
+      assert.deepEqual(options.headers, {
+        "X-Auth-Token": invocationEnv.MIGRATION_WORKER_IAM_TOKEN,
+        "X-Release-Sha": ready.revision,
+      });
+      assert.deepEqual(reports, expectedLogs);
+    });
+  }
+});
+
+test("recovery health fails closed on invalid origin or missing credentials", async () => {
+  const unsafe = apiRequest({
+    worker: { public_endpoint: "https://private.example" },
+  });
+  await assert.rejects(
+    probeRecoveryWorkerHealth(invocationEnv, unsafe.request, () => {}),
+    { stage: "endpoint URL validation" },
+  );
+  assert.equal(unsafe.calls.length, 3);
+  assert.ok(
+    unsafe.calls.every(({ url }) => url.origin === "https://api.scaleway.com"),
+  );
+  const missing = apiRequest();
+  await assert.rejects(
+    probeRecoveryWorkerHealth(env, missing.request, () => {}),
+    { stage: "invocation credential presence" },
+  );
+  assert.equal(missing.calls.length, 0);
 });
 
 test("missing or reused invocation credentials fail before any request", async () => {

@@ -176,14 +176,19 @@ export async function probeWorkerHealth(
   return bothDenied;
 }
 
+function invocationToken(env) {
+  const token = env.MIGRATION_WORKER_IAM_TOKEN;
+  check("invocation credential presence", Boolean(token));
+  check("distinct invocation credential", token !== env.SCW_DEPLOY_SECRET_KEY);
+  return token;
+}
+
 export async function probeDedicatedWorkerHealth(
   env,
   request = fetch,
   report = console.log,
 ) {
-  const token = env.MIGRATION_WORKER_IAM_TOKEN;
-  check("invocation credential presence", Boolean(token));
-  check("distinct invocation credential", token !== env.SCW_DEPLOY_SECRET_KEY);
+  const token = invocationToken(env);
   const { health } = await readExpectedWorker(env, request, report);
 
   let response;
@@ -220,15 +225,75 @@ export async function probeDedicatedWorkerHealth(
   return confirmed;
 }
 
+export async function probeRecoveryWorkerHealth(
+  env,
+  request = fetch,
+  report = console.log,
+) {
+  const token = invocationToken(env);
+  const { health } = await readExpectedWorker(env, request, report);
+  const signal = AbortSignal.timeout(15_000);
+
+  let response;
+  try {
+    response = await request(health, {
+      method: "GET",
+      headers: { "X-Auth-Token": token, "X-Release-Sha": recoverySha },
+      // Like redirect: "error" in delivery, this never follows a redirect.
+      // Manual mode additionally makes the first response status observable.
+      redirect: "manual",
+      signal,
+    });
+  } catch (error) {
+    report(
+      signal.aborted || error?.name === "TimeoutError"
+        ? "Recovery health: timeout before response (15 s)"
+        : "Recovery health: transport error before response",
+    );
+    return false;
+  }
+
+  report(`Recovery health: HTTP ${response.status}`);
+  if (response.status !== 200) {
+    await cancelBody(response);
+    return false;
+  }
+
+  let body;
+  try {
+    body = await response.json();
+  } catch (error) {
+    report(
+      signal.aborted || error?.name === "TimeoutError"
+        ? "Recovery health: timeout while reading response (15 s)"
+        : error instanceof SyntaxError
+          ? "Recovery health: invalid JSON"
+          : "Recovery health: could not read response body",
+    );
+    return false;
+  }
+
+  const revisionMatches = body?.revision === recoverySha;
+  const ready = body?.outcome === "ready";
+  report(
+    `Recovery health: expected revision ${revisionMatches ? "confirmed" : "not confirmed"}; outcome ready ${ready ? "confirmed" : "not confirmed"}`,
+  );
+  return revisionMatches && ready;
+}
+
 if (
   process.argv[1] &&
   resolve(process.argv[1]) === fileURLToPath(import.meta.url)
 ) {
   try {
     const mode = process.argv[2] ?? "denials";
-    check("probe mode", mode === "denials" || mode === "dedicated");
-    const probe =
-      mode === "dedicated" ? probeDedicatedWorkerHealth : probeWorkerHealth;
+    const probes = new Map([
+      ["denials", probeWorkerHealth],
+      ["dedicated", probeDedicatedWorkerHealth],
+      ["recovery-health", probeRecoveryWorkerHealth],
+    ]);
+    const probe = probes.get(mode);
+    check("probe mode", Boolean(probe));
     const passed = await probe(process.env);
     process.exitCode = passed ? 0 : 1;
   } catch (error) {
