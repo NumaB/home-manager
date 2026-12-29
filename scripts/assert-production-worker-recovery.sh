@@ -6,16 +6,18 @@ if [[ "${CONFIRM_NO_MANUAL_MIGRATION:-}" != true ]]; then
   exit 1
 fi
 
-# The uninterrupted sequence is also a one-shot fence: any intervening run
-# (including a failed or canceled recovery) requires a new incident review.
-if [[ "$GITHUB_RUN_NUMBER" != 9 || "${GITHUB_RUN_ATTEMPT:-}" != 1 ]] || ! gh api \
+# Authorize only the first attempt immediately after the reviewed pre-POST stop.
+if [[ "${GITHUB_RUN_NUMBER:-}" != 10 || "${GITHUB_RUN_ATTEMPT:-}" != 1 ]] || ! gh api \
   "repos/$GITHUB_REPOSITORY/actions/workflows/production.yml/runs?per_page=100" |
   jq -e --argjson current "$GITHUB_RUN_NUMBER" '
-    [.workflow_runs[] | select(.run_number < $current)] | max_by(.run_number)
-    | .id == 51570648478 and .run_number == 8 and .run_attempt == 1
+    def failed_run($number; $id; $sha):
+      .id == $id and .run_number == $number and .run_attempt == 1
       and .event == "workflow_dispatch" and .head_branch == "main"
-      and .head_sha == "936bd1426445c074e79889d6a7f3bd25af0a5f77"
-      and .status == "completed" and .conclusion == "failure"
+      and .head_sha == $sha and .status == "completed" and .conclusion == "failure";
+    [.workflow_runs[] | select(.run_number < $current) | select(.run_number >= 8)] | sort_by(.run_number)
+    | length == 2
+      and (.[0] | failed_run(8; 51570648478; "936bd1426445c074e79889d6a7f3bd25af0a5f77"))
+      and (.[1] | failed_run(9; 52497851324; "b230723fffe524f6d542c85443eab58b85e4b6ce"))
   ' >/dev/null; then
   echo 'Recovery stopped: unexpected production delivery history. Do not retry.' >&2
   exit 1
@@ -33,5 +35,51 @@ if ! gh api "repos/$GITHUB_REPOSITORY/actions/runs/51570648478/attempts/1/jobs" 
       and step("Deploy and verify web"; "skipped"))
   ' >/dev/null; then
   echo 'Recovery stopped: source run steps could not be verified.' >&2
+  exit 1
+fi
+
+if ! gh api "repos/$GITHUB_REPOSITORY/actions/runs/52497851324/attempts/1/jobs" |
+  jq -e '
+    def step($name; $conclusion):
+      [.steps[] | select(.name == $name) | .conclusion] == [$conclusion];
+    [.jobs[] | select(.name == "deliver")] | length == 1 and
+    (.[0] | .id == 162411911642 and .conclusion == "failure"
+      and step("Verify existing registry images without publishing"; "success")
+      and step("Verify the existing API and web setup containers"; "success")
+      and step("Deploy private worker and verify unauthorized calls are rejected"; "skipped")
+      and step("Run migration once and require explicit success"; "skipped")
+      and step("Run recovery migration once on the existing worker"; "failure")
+      and step("Deploy and verify API"; "skipped")
+      and step("Deploy and verify web"; "skipped"))
+  ' >/dev/null; then
+  echo 'Recovery stopped: the previous recovery steps could not be verified.' >&2
+  exit 1
+fi
+
+# Only the fixed pre-POST error from the pinned job is evidence. Neither a
+# failed migration step nor a later successful GET alone proves no POST.
+if ! gh api --allow-escape-sequences "repos/$GITHUB_REPOSITORY/actions/jobs/162411911642/logs" |
+  awk '
+    /^[0-9TZ:.-]+ Migration: révision du worker non confirmée\. Aucun POST envoyé\.$/ { before_post++ }
+    /^[0-9TZ:.-]+ (Migration: succès non confirmé|Migration confirmed for the pinned recovery release)/ { after_post++ }
+    END { exit !(before_post == 1 && after_post == 0) }
+  '; then
+  echo 'Recovery stopped: no unambiguous evidence of the previous pre-POST stop.' >&2
+  exit 1
+fi
+
+if ! gh api "repos/$GITHUB_REPOSITORY/actions/runs/52499158519" |
+  jq -e '
+    .run_attempt == 1 and .event == "workflow_dispatch" and .head_branch == "main"
+    and .head_sha == "fe3a1f4a7de67565c966ff455a1dfed8f6253046"
+    and .path == ".github/workflows/production-worker-ingress-probe.yml"
+    and .status == "completed" and .conclusion == "success"
+  ' >/dev/null || ! gh api "repos/$GITHUB_REPOSITORY/actions/runs/52499158519/attempts/1/jobs" |
+  jq -e '
+    [.jobs[] | select(.name == "probe" and .id == 162416325426 and .conclusion == "success")
+      | .steps[] | select(.name == "Diagnose the recovery health request without invoking migration")
+      | .conclusion] == ["success"]
+  ' >/dev/null; then
+  echo 'Recovery stopped: the matching read-only health diagnostic could not be verified.' >&2
   exit 1
 fi
