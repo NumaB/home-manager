@@ -4,10 +4,10 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "Verify the dedicated invocation identity or compare ingress denials"
+        description: "Verify invocation, compare ingress denials, or diagnose the recovery health request"
         type: choice
         required: true
-        options: [dedicated, denials]
+        options: [dedicated, denials, recovery-health]
         default: dedicated
 
 permissions:
@@ -52,3 +52,17 @@ jobs:
           SCW_PRIVATE_NETWORK_ID: ${{ vars.SCW_PRIVATE_NETWORK_ID }}
           MIGRATION_WORKER_IAM_TOKEN: ${{ secrets.MIGRATION_WORKER_IAM_TOKEN }}
         run: node scripts/production-worker-ingress-probe.mjs dedicated
+      - name: Use the same Node version as Production delivery
+        if: inputs.mode == 'recovery-health'
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - name: Diagnose the recovery health request without invoking migration
+        if: inputs.mode == 'recovery-health'
+        env:
+          SCW_DEPLOY_SECRET_KEY: ${{ secrets.SCW_DEPLOY_SECRET_KEY }}
+          SCW_PROJECT_ID: ${{ vars.SCW_PROJECT_ID }}
+          SCW_WORKER_NAMESPACE_ID: ${{ vars.SCW_WORKER_NAMESPACE_ID }}
+          SCW_PRIVATE_NETWORK_ID: ${{ vars.SCW_PRIVATE_NETWORK_ID }}
+          MIGRATION_WORKER_IAM_TOKEN: ${{ secrets.MIGRATION_WORKER_IAM_TOKEN }}
+        run: node scripts/production-worker-ingress-probe.mjs recovery-health
