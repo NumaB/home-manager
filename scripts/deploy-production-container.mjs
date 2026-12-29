@@ -1,5 +1,6 @@
 import { appendFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
+import { recoveryImage } from "./production-recovery-release.mjs";
 
 const apiOrigin = "https://api.scaleway.com/containers/v1/regions/fr-par";
 const images = "rg.fr-par.scw.cloud/doz-manager-production";
@@ -35,7 +36,12 @@ export function productionConfig(env) {
     "Expected four distinct Scaleway UUIDs (without region prefixes).",
   );
   requireValue(
-    ["bootstrap", "resume-bootstrap", "release"].includes(env.DELIVERY_MODE),
+    [
+      "bootstrap",
+      "resume-bootstrap",
+      "resume-after-worker",
+      "release",
+    ].includes(env.DELIVERY_MODE),
     "Invalid production delivery mode.",
   );
   return {
@@ -45,6 +51,7 @@ export function productionConfig(env) {
     privateNetwork: SCW_PRIVATE_NETWORK_ID,
     bootstrap: env.DELIVERY_MODE !== "release",
     resumeBootstrap: env.DELIVERY_MODE === "resume-bootstrap",
+    resumeAfterWorker: env.DELIVERY_MODE === "resume-after-worker",
   };
 }
 
@@ -56,12 +63,20 @@ export function containerSettings(role, config, env) {
   const worker = role === "migration";
   const namespaceId = worker ? config.workerNamespace : config.appNamespace;
   const { RELEASE_SHA: sha, GITHUB_RUN_ID: runId, RELEASE_IMAGE: image } = env;
-  requireValue(
-    /^[a-f0-9]{40}$/.test(sha) &&
-      /^\d+$/.test(runId) &&
-      image === `${images}/${role}:${sha}-${runId}`,
-    "Image is not scoped to the expected release and role.",
-  );
+  if (config.resumeAfterWorker) {
+    requireValue(!worker, "Recovery must not redeploy the worker.");
+    requireValue(
+      image === recoveryImage(role),
+      "Recovery requires the pinned release image and role.",
+    );
+  } else {
+    requireValue(
+      /^[a-f0-9]{40}$/.test(sha) &&
+        /^\d+$/.test(runId) &&
+        image === `${images}/${role}:${sha}-${runId}`,
+      "Image is not scoped to the expected release and role.",
+    );
+  }
   return {
     namespaceId,
     name: worker ? "doz-manager-migrations" : `doz-manager-${role}`,
@@ -203,10 +218,22 @@ export async function deployContainer(
     uuid.test(existing.id) && existing.status === "ready",
     `${role}: existing container is not ready; investigate before retrying.`,
   );
+  if (config.resumeAfterWorker) {
+    const current = await api(`/containers/${existing.id}`);
+    requireValue(
+      current.id === existing.id &&
+        current.namespace_id === namespaceId &&
+        current.name === name &&
+        current.status === "ready" &&
+        current.privacy === "private" &&
+        current.image === interruptedBootstrapImages.setup,
+      `${role}: recovery found an unexpected setup container.`,
+    );
+  }
   const setupImage = new RegExp(
     `^${images.replaceAll(".", "\\.")}/setup:[a-f0-9]{40}-\\d+$`,
   ).test(existing.image ?? "");
-  if (config.resumeBootstrap) {
+  if (config.resumeAfterWorker || config.resumeBootstrap) {
     const expectedImage =
       role === "migration"
         ? interruptedBootstrapImages.migration
@@ -320,13 +347,18 @@ if (import.meta.main) {
     const config = productionConfig(process.env);
     if (role === "preflight-targets") {
       const env = process.env;
-      for (const target of ["migration", "api", "web"]) {
+      const targets = config.resumeAfterWorker
+        ? ["api", "web"]
+        : ["migration", "api", "web"];
+      for (const target of targets) {
         await deployContainer(
           target,
           config,
           {
             ...env,
-            RELEASE_IMAGE: `${images}/${target}:${env.RELEASE_SHA}-${env.GITHUB_RUN_ID}`,
+            RELEASE_IMAGE: config.resumeAfterWorker
+              ? recoveryImage(target)
+              : `${images}/${target}:${env.RELEASE_SHA}-${env.GITHUB_RUN_ID}`,
           },
           fetch,
           sleep,
@@ -349,7 +381,7 @@ if (import.meta.main) {
           await verifyPublic(role, `https://${publicHosts[role]}`);
         appendFileSync(
           process.env.GITHUB_STEP_SUMMARY,
-          `- ${role}: ${origin}, HTTPS verified${config.bootstrap ? " (default endpoint only)" : ""}.\n`,
+          `- ${role}: HTTPS verified${config.bootstrap ? " (default endpoint only)" : ""}.\n`,
         );
       }
       console.info(`${role}: expected image and endpoint checks passed.`);

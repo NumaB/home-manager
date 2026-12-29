@@ -7,6 +7,7 @@ import {
   productionConfig,
   verifyWorkerIngress,
 } from "./deploy-production-container.mjs";
+import { recoveryImage } from "./production-recovery-release.mjs";
 
 const ids = Array.from(
   { length: 5 },
@@ -201,6 +202,86 @@ test("recovery accepts only the exact private setup image for API and web", asyn
       rejected.calls.map(({ method }) => method),
       ["GET", "GET"],
     );
+  }
+});
+
+test("post-worker recovery refuses any worker write and any unpinned app image", async () => {
+  const recovery = productionConfig({
+    ...env,
+    DELIVERY_MODE: "resume-after-worker",
+  });
+  const { calls, request } = mock([]);
+  await assert.rejects(
+    deploy(request, recovery),
+    /must not redeploy the worker/,
+  );
+  await assert.rejects(
+    deployContainer(
+      "api",
+      recovery,
+      { ...env, RELEASE_IMAGE: recoveryImage("web") },
+      request,
+    ),
+    /pinned release image and role/,
+  );
+  assert.equal(calls.length, 0);
+});
+
+test("post-worker recovery rereads exact private setup targets before a pinned app update", async () => {
+  const recovery = productionConfig({
+    ...env,
+    DELIVERY_MODE: "resume-after-worker",
+  });
+  const appNs = {
+    ...namespace,
+    id: appNamespace,
+    name: "doz-manager-production",
+  };
+  for (const role of ["api", "web"]) {
+    const existing = {
+      ...setup,
+      name: `doz-manager-${role}`,
+      namespace_id: appNamespace,
+      image:
+        "rg.fr-par.scw.cloud/doz-manager-production/setup:56c347c14efccde17d7bcc29e6a9e07cce29d142-49656014366",
+    };
+    const vars = { ...env, RELEASE_IMAGE: recoveryImage(role) };
+    const valid = mock([appNs, listing(existing), existing]);
+    await deployContainer(role, recovery, vars, valid.request, undefined, true);
+    assert.deepEqual(
+      valid.calls.map(({ method }) => method),
+      ["GET", "GET", "GET"],
+    );
+    const moved = mock([
+      appNs,
+      listing(existing),
+      { ...existing, image: recoveryImage(role) },
+    ]);
+    await assert.rejects(
+      deployContainer(role, recovery, vars, moved.request),
+      /unexpected setup container/,
+    );
+    assert.ok(moved.calls.every(({ method }) => method === "GET"));
+    const deployed = {
+      ...existing,
+      privacy: "public",
+      image: recoveryImage(role),
+      private_network_id: role === "api" ? privateNetwork : null,
+    };
+    const update = mock([
+      appNs,
+      listing(existing),
+      existing,
+      { id: existing.id },
+      deployed,
+    ]);
+    await deployContainer(role, recovery, vars, update.request);
+    assert.deepEqual(
+      update.calls.map(({ method }) => method),
+      ["GET", "GET", "GET", "PATCH", "GET"],
+    );
+    assert.equal(update.calls[3].body.image, recoveryImage(role));
+    assert.equal("secret_environment_variables" in update.calls[3].body, false);
   }
 });
 
