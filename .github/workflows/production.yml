@@ -13,6 +13,10 @@ on:
         description: "Recovery only: confirm no migration was started outside the workflow"
         type: boolean
         default: false
+      confirm_run_10_incident_review:
+        description: "Run 11 only: confirm the run 10 incident checklist in doc/production-delivery.md"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -85,6 +89,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           CONFIRM_NO_MANUAL_MIGRATION: ${{ inputs.confirm_no_manual_migration }}
+          CONFIRM_RUN_10_INCIDENT_REVIEW: ${{ inputs.confirm_run_10_incident_review }}
         run: bash scripts/assert-production-worker-recovery.sh
       - name: Build inert setup image without credentials
         if: inputs.mode == 'prepare'
