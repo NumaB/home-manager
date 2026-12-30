@@ -12,6 +12,7 @@ const env = {
 const row = {
   expected_database: true,
   expected_role: true,
+  database_connect: true,
   schema_usage: true,
   schema_create: true,
 };
@@ -37,6 +38,7 @@ function fake({ result = row, connectError, queryError } = {}) {
             );
             if (sql.startsWith("SELECT")) {
               if (queryError) throw queryError;
+              assert.match(sql, /has_database_privilege.*CONNECT/);
               assert.match(sql, /has_schema_privilege/);
               return { rows: [result] };
             }
@@ -74,7 +76,7 @@ test("only a read-only transaction is sent; trusted TLS and URL authority are pi
   assert.equal(probe.config.password, "fake@secret");
   assert.deepEqual(probe.config.ssl, { rejectUnauthorized: true, ca });
   assert.deepEqual(probe.logs, [
-    "Database probe: expected database=true; expected role=true; schema USAGE=true; schema CREATE=true",
+    "Database probe: expected database=true; expected role=true; database CONNECT=true; schema USAGE=true; schema CREATE=true",
   ]);
 });
 
@@ -101,9 +103,11 @@ test("rejects missing credentials, CA, or unexpected database, role or schema be
 });
 
 test("missing privileges report only a boolean; failed queries roll back", async () => {
-  const denied = fake({ result: { ...row, schema_create: false } });
+  const denied = fake({
+    result: { ...row, database_connect: false, schema_create: false },
+  });
   assert.equal(await denied.run(), false);
-  assert.match(denied.logs[0], /schema CREATE=false$/);
+  assert.match(denied.logs[0], /database CONNECT=false;.*schema CREATE=false$/);
   const broken = fake({
     queryError: Object.assign(new Error(env.DATABASE_URL), { code: "42501" }),
   });

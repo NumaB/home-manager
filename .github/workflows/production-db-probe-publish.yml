@@ -2,6 +2,12 @@ name: Publish production DB probe image
 
 on:
   workflow_dispatch:
+    inputs:
+      target:
+        description: "Diagnostic image only (does not deploy or invoke a container)"
+        type: choice
+        options: [standalone, existing-worker]
+        default: standalone
 
 permissions:
   contents: read
@@ -19,6 +25,7 @@ jobs:
     environment: production
     env:
       RELEASE_SHA: ${{ github.sha }}
+      PROBE_TARGET: ${{ inputs.target }}
     steps:
       - name: Checkout the selected main commit
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
@@ -42,9 +49,22 @@ jobs:
           context=$(mktemp -d)
           trap 'rm -rf "$context"' EXIT
           mkdir "$context/scripts"
-          cp scripts/production-db-probe.Dockerfile scripts/production-db-probe.mjs "$context/scripts/"
-          docker buildx build --platform linux/amd64 --load \
-            -f "$context/scripts/production-db-probe.Dockerfile" -t doz-db-probe:local "$context"
+          cp scripts/production-db-probe.mjs "$context/scripts/"
+          case "$PROBE_TARGET" in
+            standalone)
+              dockerfile=production-db-probe.Dockerfile
+              build_args=()
+              ;;
+            existing-worker)
+              dockerfile=worker-db-check.Dockerfile
+              cp scripts/worker-db-check.mjs "$context/scripts/"
+              build_args=(--build-arg "RELEASE_SHA=$RELEASE_SHA")
+              ;;
+            *) exit 1 ;;
+          esac
+          cp "scripts/$dockerfile" "$context/scripts/"
+          docker buildx build --platform linux/amd64 --load "${build_args[@]}" \
+            -f "$context/scripts/$dockerfile" -t doz-db-probe:local "$context"
       - name: Recheck main before publishing
         env:
           GH_TOKEN: ${{ github.token }}
@@ -59,7 +79,12 @@ jobs:
           DOCKER_CONFIG=$(mktemp -d)
           trap 'rm -rf "$DOCKER_CONFIG"' EXIT
           host=rg.fr-par.scw.cloud
-          image="$host/doz-manager-production/db-probe:diagnostic-$RELEASE_SHA-$GITHUB_RUN_ID"
+          case "$PROBE_TARGET" in
+            standalone) prefix=diagnostic ;;
+            existing-worker) prefix=worker-check ;;
+            *) exit 1 ;;
+          esac
+          image="$host/doz-manager-production/db-probe:$prefix-$RELEASE_SHA-$GITHUB_RUN_ID"
           if ! printf '%s\n' "$REGISTRY_SECRET" | docker login "$host" --username nologin --password-stdin >/dev/null 2>&1; then
             echo 'Registry authentication failed.' >&2
             exit 1

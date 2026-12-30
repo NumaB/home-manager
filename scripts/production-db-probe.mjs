@@ -1,16 +1,17 @@
 import { createServer } from "node:http";
 
-const query = `SELECT current_database() = 'doz_manager' AS expected_database,
+const query = `SELECT pg_catalog.current_database() = 'doz_manager' AS expected_database,
   current_user = 'doz_manager' AS expected_role,
-  has_schema_privilege(current_user, 'public', 'USAGE') AS schema_usage,
-  has_schema_privilege(current_user, 'public', 'CREATE') AS schema_create`;
+  pg_catalog.has_database_privilege(current_user, pg_catalog.current_database(), 'CONNECT') AS database_connect,
+  pg_catalog.has_schema_privilege(current_user, 'public', 'USAGE') AS schema_usage,
+  pg_catalog.has_schema_privilege(current_user, 'public', 'CREATE') AS schema_create`;
 
 function failureCategory(error) {
   const code = typeof error?.code === "string" ? error.code : "";
   if (code === "28P01" || code === "28000") return "authentication";
   if (code === "42501") return "permission";
   if (code === "3D000" || code === "3F000") return "database-or-schema";
-  if (/CERT|TLS|SSL/.test(code)) return "tls";
+  if (/CERT|TLS|SSL|ERR_OSSL_PEM/.test(code)) return "tls";
   if (/^(ECONN|EHOST|ENET|ENOTFOUND|EAI_|ETIMEDOUT|08)/.test(code))
     return "network";
   return "connection-or-query";
@@ -68,11 +69,12 @@ export async function probeDatabase(env, makeClient, report = console.log) {
     const checks = [
       row?.expected_database,
       row?.expected_role,
+      row?.database_connect,
       row?.schema_usage,
       row?.schema_create,
     ].map((value) => value === true);
     report(
-      `Database probe: expected database=${checks[0]}; expected role=${checks[1]}; schema USAGE=${checks[2]}; schema CREATE=${checks[3]}`,
+      `Database probe: expected database=${checks[0]}; expected role=${checks[1]}; database CONNECT=${checks[2]}; schema USAGE=${checks[3]}; schema CREATE=${checks[4]}`,
     );
     return checks.every(Boolean);
   } catch (error) {
