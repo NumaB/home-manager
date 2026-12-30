@@ -1,0 +1,100 @@
+name: Publish production DB probe image
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: production-delivery
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && github.repository == 'NumaB/home-manager'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: production
+    env:
+      RELEASE_SHA: ${{ github.sha }}
+    steps:
+      - name: Checkout the selected main commit
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Require successful CI for the exact main commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          bash scripts/assert-production-release.sh
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=$RELEASE_SHA&per_page=100" |
+            jq -e --arg sha "$RELEASE_SHA" '
+              [.workflow_runs[] | select(.head_sha == $sha and .event == "push" and .head_branch == "main")]
+              | max_by(.run_number) | .conclusion == "success"
+            ' >/dev/null
+      - name: Build the diagnostic image without credentials
+        run: |
+          set -euo pipefail
+          context=$(mktemp -d)
+          trap 'rm -rf "$context"' EXIT
+          mkdir "$context/scripts"
+          cp scripts/production-db-probe.Dockerfile scripts/production-db-probe.mjs "$context/scripts/"
+          docker buildx build --platform linux/amd64 --load \
+            -f "$context/scripts/production-db-probe.Dockerfile" -t doz-db-probe:local "$context"
+      - name: Recheck main before publishing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/assert-production-release.sh
+      - name: Publish only the diagnostic image and verify its digest
+        env:
+          REGISTRY_SECRET: ${{ secrets.SCW_REGISTRY_SECRET_KEY }}
+        run: |
+          set -euo pipefail
+          [[ -n "$REGISTRY_SECRET" ]] || { echo 'Missing registry credential.' >&2; exit 1; }
+          export DOCKER_CONFIG
+          DOCKER_CONFIG=$(mktemp -d)
+          trap 'rm -rf "$DOCKER_CONFIG"' EXIT
+          host=rg.fr-par.scw.cloud
+          image="$host/doz-manager-production/db-probe:diagnostic-$RELEASE_SHA-$GITHUB_RUN_ID"
+          if ! printf '%s\n' "$REGISTRY_SECRET" | docker login "$host" --username nologin --password-stdin >/dev/null 2>&1; then
+            echo 'Registry authentication failed.' >&2
+            exit 1
+          fi
+          unset REGISTRY_SECRET
+          if ! docker buildx imagetools inspect "$host/doz-manager-production/api:936bd1426445c074e79889d6a7f3bd25af0a5f77-51570648478" >/dev/null 2>&1; then
+            echo 'Cannot confirm registry read access against the known release tag. Nothing pushed.' >&2
+            exit 1
+          fi
+          if docker buildx imagetools inspect "$image" >"$DOCKER_CONFIG/inspect.log" 2>&1; then
+            echo 'Diagnostic tag already exists. Refusing to overwrite it.' >&2
+            exit 1
+          fi
+          if grep -Eqi 'unauthorized|denied|forbidden|(^|[^0-9])(401|403)([^0-9]|$)' "$DOCKER_CONFIG/inspect.log" ||
+             ! grep -Eqi 'manifest unknown|name unknown|not found|(^|[^0-9])404([^0-9]|$)' "$DOCKER_CONFIG/inspect.log"; then
+            echo 'Could not confirm the diagnostic tag is unused.' >&2
+            exit 1
+          fi
+          docker tag doz-db-probe:local "$image"
+          if ! docker push "$image" >"$DOCKER_CONFIG/push.log" 2>&1; then
+            if grep -Eqi 'unauthorized|denied|forbidden|(^|[^0-9])(401|403)([^0-9]|$)' "$DOCKER_CONFIG/push.log"; then
+              echo 'Registry denied the diagnostic image push.' >&2
+            else
+              echo 'Diagnostic image push failed. Check the tag before attempting another publication.' >&2
+            fi
+            exit 1
+          fi
+          pushed=$(awk '/digest: sha256:/ { for (i=1; i<NF; i++) if ($i=="digest:") print $(i+1) }' "$DOCKER_CONFIG/push.log")
+          if ! docker buildx imagetools inspect "$image" >"$DOCKER_CONFIG/remote.log" 2>&1; then
+            echo 'Image was pushed but registry readback failed.' >&2
+            exit 1
+          fi
+          remote=$(awk '/^Digest:/ { print $2 }' "$DOCKER_CONFIG/remote.log")
+          if [[ ! "$pushed" =~ ^sha256:[a-f0-9]{64}$ || "$remote" != "$pushed" ]]; then
+            echo 'Image was pushed but digest could not be confirmed.' >&2
+            exit 1
+          fi
+          printf 'Diagnostic image: `%s`\n\nVerified digest: `%s`\n' "$image" "$remote" >> "$GITHUB_STEP_SUMMARY"
