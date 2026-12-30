@@ -43,7 +43,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Test production delivery and recovery without network access
         run: |
-          node --test scripts/production-worker-ingress-probe.test.mjs scripts/deploy-production-container.test.mjs scripts/invoke-migration-worker.test.mjs scripts/resume-production-after-worker.test.mjs scripts/production-db-probe.test.mjs
+          node --test scripts/production-worker-ingress-probe.test.mjs scripts/deploy-production-container.test.mjs scripts/invoke-migration-worker.test.mjs scripts/resume-production-after-worker.test.mjs scripts/production-db-probe.test.mjs scripts/worker-db-check.test.mjs
           bash scripts/assert-production-worker-recovery.test.sh
       - name: Apply Prisma migrations to temporary PostgreSQL
         run: pnpm --filter @home-manager/api db:migrate:deploy
