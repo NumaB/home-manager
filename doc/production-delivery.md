@@ -57,7 +57,9 @@ Le mode manuel `resume-after-worker` n’est prévu que pour le run #51570648478
 
 ## Mémoire du worker de migration
 
-Les 128 MiB ci-dessus concernent l’image d’amorçage inerte. Le script configure **512 MiB** (`536870912` octets) quand il déploie le worker de migration ; l’API et le web restent à 128 MiB et le réglage CPU ne change pas. Scaleway a signalé plusieurs redémarrages OOM sur les périodes des livraisons nº 10 et 11, avec une limite d’environ 134 Mo (128 MiB). Cela justifie le relèvement, sans établir le résultat de chaque POST. Les 512 MiB sont une cible initiale à valider en mesurant le pic mémoire de Prisma hors production, pas une garantie de dimensionnement.
+Les 128 MiB ci-dessus concernent l’image d’amorçage inerte. Le script configure **512 Mo décimaux (`512000000` octets, soit ~488,28 MiB) et 250 mVCPU** quand il déploie le worker de migration, conformément au palier observé sur Scaleway. L’API et le web restent à 128 MiB et 100 mVCPU. Scaleway a signalé plusieurs redémarrages OOM sur les périodes des livraisons nº 10 et 11, avec une limite d’environ 134 Mo (128 MiB), sans établir le résultat de chaque POST.
+
+Au même palier, un test Docker local sur PostgreSQL jetable avec le worker reconstruit depuis `936bd14…` a appliqué les sept migrations en 41,5 s : pic de `254771200` octets, marge de `257228800` octets et aucun OOM observé. Ce résultat ne reproduit ni la passerelle, ni la charge de production et n’autorise pas une reprise.
 
 Ce changement ne redéploie pas le worker déjà en place. Ne pas lancer de livraison pour appliquer la limite pendant l’incident. Un redéploiement diagnostique du même conteneur reste une décision séparée ; voir le [contrôle PostgreSQL depuis le worker](production-worker-db-check.md).
 
