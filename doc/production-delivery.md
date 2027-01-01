@@ -55,6 +55,12 @@ Le mode manuel `resume-after-worker` n’est prévu que pour le run #51570648478
 
 `DATABASE_URL` doit utiliser l’endpoint PostgreSQL **privé**, la base `doz_manager` et un mot de passe encodé pour une URL ; `CLERK_SECRET_KEY` est la clé serveur de production (`sk_live_…`). Les valeurs restent dans Scaleway (et le gestionnaire de mots de passe de l’opérateur), pas dans GitHub Actions. Les clés GitHub restent uniquement celles nécessaires au registre, au déploiement et à l’invocation IAM. La visibilité des conteneurs, la conservation des secrets lors d’une mise à jour et le dimensionnement restent à confirmer sur Scaleway.
 
+## Mémoire du worker de migration
+
+Les 128 MiB ci-dessus concernent l’image d’amorçage inerte. Le script configure **512 MiB** (`536870912` octets) quand il déploie le worker de migration ; l’API et le web restent à 128 MiB et le réglage CPU ne change pas. Scaleway a signalé plusieurs redémarrages OOM sur les périodes des livraisons nº 10 et 11, avec une limite d’environ 134 Mo (128 MiB). Cela justifie le relèvement, sans établir le résultat de chaque POST. Les 512 MiB sont une cible initiale à valider en mesurant le pic mémoire de Prisma hors production, pas une garantie de dimensionnement.
+
+Ce changement ne redéploie pas le worker déjà en place. Ne pas lancer de livraison pour appliquer la limite pendant l’incident. Un redéploiement diagnostique du même conteneur reste une décision séparée ; voir le [contrôle PostgreSQL depuis le worker](production-worker-db-check.md).
+
 ## Coûts et vérifications
 
 La préparation locale ne provisionne rien. Une exécution publiée crée ou met à jour des ressources Scaleway et peut facturer le stockage des images, l’exécution des conteneurs et le trafic. L’enveloppe de 20 €/mois HT hors domaine reste une cible. Ne pas effacer les tags de la version en service ou du dernier couple web/API de secours ; la rétention et le rollback doivent être validés séparément.
