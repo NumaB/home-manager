@@ -2,15 +2,14 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { rootCertificates } from "node:tls";
 import { createWorkerDbCheckServer } from "./worker-db-check.mjs";
 
 const revision = "a".repeat(40);
 const env = {
   DATABASE_URL:
     "postgresql://doz_manager:fake%40secret@private.example/doz_manager",
-  POSTGRES_CA_BASE64: Buffer.from("-----BEGIN CERTIFICATE-----").toString(
-    "base64",
-  ),
+  POSTGRES_CA_BASE64: Buffer.from(rootCertificates[0]).toString("base64"),
 };
 const headers = { "x-release-sha": revision };
 
@@ -120,7 +119,10 @@ test("only one valid request per process reaches PostgreSQL, including concurren
 
 test("a TLS or configuration error has a fixed response and never prints connection details", async (t) => {
   for (const [options, category] of [
-    [{ env: {} }, "invalid or missing connection configuration"],
+    [
+      { env: {} },
+      "configuration (DATABASE_URL_MISSING, POSTGRES_CA_BASE64_MISSING)",
+    ],
     [
       {
         makeClient: () => {

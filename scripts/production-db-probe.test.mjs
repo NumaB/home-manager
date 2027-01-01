@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { rootCertificates } from "node:tls";
 import { probeDatabase } from "./production-db-probe.mjs";
 
-const ca = "-----BEGIN CERTIFICATE-----\ntest\n-----END CERTIFICATE-----";
+const ca = rootCertificates.slice(0, 2).join("\n");
 const env = {
   DATABASE_URL:
     "postgresql://doz_manager:fake%40secret@private.example:5420/doz_manager?schema=public&sslmode=disable&host=untrusted.example",
@@ -81,24 +82,51 @@ test("only a read-only transaction is sent; trusted TLS and URL authority are pi
 });
 
 test("rejects missing credentials, CA, or unexpected database, role or schema before connecting", async () => {
-  for (const vars of [
-    {},
-    { ...env, POSTGRES_CA_BASE64: "invalid" },
-    ...["/other", "/doz_manager?schema=other"].map((part) => ({
-      ...env,
-      DATABASE_URL: `postgresql://doz_manager:secret@private.example${part}`,
-    })),
-    {
-      ...env,
-      DATABASE_URL: env.DATABASE_URL.replace("//doz_manager:", "//other:"),
-    },
+  for (const [vars, issues] of [
+    [{}, "DATABASE_URL_MISSING, POSTGRES_CA_BASE64_MISSING"],
+    [{ ...env, DATABASE_URL: " " }, "DATABASE_URL_MISSING"],
+    [{ ...env, POSTGRES_CA_BASE64: "" }, "POSTGRES_CA_BASE64_MISSING"],
+    [{ ...env, POSTGRES_CA_BASE64: "invalid" }, "POSTGRES_CA_BASE64_INVALID"],
+    [
+      {
+        ...env,
+        POSTGRES_CA_BASE64: Buffer.from(
+          "-----BEGIN CERTIFICATE-----\ninvalid\n-----END CERTIFICATE-----",
+        ).toString("base64"),
+      },
+      "POSTGRES_CA_BASE64_INVALID",
+    ],
+    [
+      {
+        DATABASE_URL: "unknown://sensitive.example",
+        POSTGRES_CA_BASE64: "invalid",
+      },
+      "DATABASE_URL_INVALID, POSTGRES_CA_BASE64_INVALID",
+    ],
+    ...["/other", "/doz_manager?schema=other"].map((part) => [
+      {
+        ...env,
+        DATABASE_URL: `postgresql://doz_manager:secret@private.example${part}`,
+      },
+      "DATABASE_URL_INVALID",
+    ]),
+    [
+      {
+        ...env,
+        DATABASE_URL: env.DATABASE_URL.replace("//doz_manager:", "//other:"),
+      },
+      "DATABASE_URL_INVALID",
+    ],
+    [
+      { ...env, DATABASE_URL: env.DATABASE_URL.replace("%40", "%ZZ") },
+      "DATABASE_URL_INVALID",
+    ],
   ]) {
     const probe = fake();
     assert.equal(await probe.run(vars), false);
+    assert.equal(probe.config, undefined);
     assert.deepEqual(probe.calls, []);
-    assert.deepEqual(probe.logs, [
-      "Database probe: invalid or missing connection configuration",
-    ]);
+    assert.deepEqual(probe.logs, [`Database probe: configuration (${issues})`]);
   }
 });
 

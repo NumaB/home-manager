@@ -1,3 +1,4 @@
+import { X509Certificate } from "node:crypto";
 import { createServer } from "node:http";
 
 const query = `SELECT pg_catalog.current_database() = 'doz_manager' AS expected_database,
@@ -17,40 +18,80 @@ function failureCategory(error) {
   return "connection-or-query";
 }
 
-export async function probeDatabase(env, makeClient, report = console.log) {
-  let config;
+function connectionOptions(value) {
+  const url = new URL(value);
+  if (
+    !["postgresql:", "postgres:"].includes(url.protocol) ||
+    !url.hostname ||
+    url.hash ||
+    decodeURIComponent(url.pathname) !== "/doz_manager" ||
+    decodeURIComponent(url.username) !== "doz_manager" ||
+    !url.password ||
+    url.searchParams.getAll("schema").some((schema) => schema !== "public")
+  )
+    throw new Error();
+  // Query parameters cannot override the destination, credentials or TLS.
+  return {
+    host: url.hostname.replace(/^\[|\]$/g, ""),
+    port: Number(url.port || 5432),
+    database: "doz_manager",
+    user: "doz_manager",
+    password: decodeURIComponent(url.password),
+  };
+}
+
+function parseCa(value) {
+  const encoded = value.replace(/\s/g, "");
+  const bytes = Buffer.from(encoded, "base64");
+  const canonical = bytes.toString("base64");
+  if (encoded !== canonical && encoded !== canonical.replace(/=+$/, ""))
+    throw new Error();
+  const pem = bytes.toString("utf8");
+  const certificate =
+    /-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g;
+  const blocks = pem.match(certificate);
+  if (!blocks || pem.replace(certificate, "").trim()) throw new Error();
+  for (const block of blocks) new X509Certificate(block);
+  return pem;
+}
+
+function validate(value, name, parse, issues) {
+  if (typeof value !== "string" || !value.trim()) {
+    issues.push(`${name}_MISSING`);
+    return;
+  }
   try {
-    const url = new URL(env.DATABASE_URL);
-    if (
-      !["postgresql:", "postgres:"].includes(url.protocol) ||
-      !url.hostname ||
-      url.hash ||
-      decodeURIComponent(url.pathname) !== "/doz_manager" ||
-      decodeURIComponent(url.username) !== "doz_manager" ||
-      !url.password ||
-      url.searchParams.getAll("schema").some((schema) => schema !== "public") ||
-      !env.POSTGRES_CA_BASE64
-    )
-      throw new Error();
-    const ca = Buffer.from(env.POSTGRES_CA_BASE64, "base64").toString("utf8");
-    if (!ca.includes("-----BEGIN CERTIFICATE-----")) throw new Error();
-    // Use only the authority/database of the URL. Query parameters cannot
-    // override the destination, credentials or the strict TLS settings.
-    config = {
-      host: url.hostname.replace(/^\[|\]$/g, ""),
-      port: Number(url.port || 5432),
-      database: "doz_manager",
-      user: "doz_manager",
-      password: decodeURIComponent(url.password),
-      ssl: { rejectUnauthorized: true, ca },
-      connectionTimeoutMillis: 5_000,
-      query_timeout: 5_000,
-      statement_timeout: 5_000,
-    };
+    return parse(value);
   } catch {
-    report("Database probe: invalid or missing connection configuration");
+    issues.push(`${name}_INVALID`);
+  }
+}
+
+export async function probeDatabase(env, makeClient, report = console.log) {
+  const issues = [];
+  const options = validate(
+    env.DATABASE_URL,
+    "DATABASE_URL",
+    connectionOptions,
+    issues,
+  );
+  const ca = validate(
+    env.POSTGRES_CA_BASE64,
+    "POSTGRES_CA_BASE64",
+    parseCa,
+    issues,
+  );
+  if (issues.length) {
+    report(`Database probe: configuration (${issues.join(", ")})`);
     return false;
   }
+  const config = {
+    ...options,
+    ssl: { rejectUnauthorized: true, ca },
+    connectionTimeoutMillis: 5_000,
+    query_timeout: 5_000,
+    statement_timeout: 5_000,
+  };
 
   let client;
   let inTransaction = false;
