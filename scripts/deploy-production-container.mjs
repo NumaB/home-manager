@@ -91,7 +91,8 @@ export function containerSettings(role, config, env) {
       enable_private_endpoint: false,
       min_scale: 0,
       max_scale: 1,
-      memory_limit_bytes: 134217728,
+      // Scaleway observed OOM restarts at 128 MiB during worker requests.
+      memory_limit_bytes: (worker ? 512 : 128) * 1024 ** 2,
       // Match the minimum offered in the production Scaleway console.
       mvcpu_limit: 100,
       timeout: worker ? "1080s" : "60s",

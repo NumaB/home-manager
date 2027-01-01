@@ -85,6 +85,21 @@ test("configuration requires distinct UUIDs and a release-specific image", () =>
   );
 });
 
+test("only the migration worker gets the increased memory limit", () => {
+  for (const [role, expectedBytes] of [
+    ["migration", 536870912],
+    ["api", 134217728],
+    ["web", 134217728],
+  ]) {
+    const { spec } = containerSettings(role, config, {
+      ...env,
+      RELEASE_IMAGE: env.RELEASE_IMAGE.replace("/migration:", `/${role}:`),
+    });
+    assert.equal(spec.memory_limit_bytes, expectedBytes, role);
+    assert.equal(spec.mvcpu_limit, 100, role);
+  }
+});
+
 test("first delivery updates the private setup container without sending secrets", async () => {
   const { calls, request } = mock([
     namespace,
@@ -98,6 +113,7 @@ test("first delivery updates the private setup container without sending secrets
     ["GET", "GET", "PATCH", "GET"],
   );
   const payload = calls[2].body;
+  assert.equal(payload.memory_limit_bytes, 536870912);
   assert.equal(payload.mvcpu_limit, 100);
   assert.equal(payload.privacy, "private");
   assert.equal(payload.https_connection_only, true);
